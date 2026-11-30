@@ -5,9 +5,11 @@
 #include <vnet/ethernet/ethernet.h>
 #include <vnet/ethernet/qinq.h>
 #include <vnet/feature/feature.h>
+#include <vnet/fib/fib_table.h>
 #include <vnet/ip/ip4_packet.h>
 #include <vnet/ip/ip4.h>
 #include <vnet/ip/ip6.h>
+#include <vnet/ip/ip6_link.h>
 #include <vnet/ip/reass/ip4_sv_reass.h>
 #include <vnet/ip/reass/ip6_sv_reass.h>
 #include <vnet/arp/arp.h>
@@ -211,6 +213,23 @@ lcp_ip_local_proto_registered (u8 ip_protocol, bool is_ip6)
   return lm->local_next_by_ip_protocol[ip_protocol] != IP_LOCAL_NEXT_PUNT;
 }
 
+/* The legacy punt arc also carries forwarding exceptions. Classify BGP as
+ * a local service only for destinations owned in the receiving VRF/link. */
+static bool
+lcp_bgp_destination_is_local (lcp_packet_view_t *view, bool is_ip6)
+{
+  if (is_ip6 && ip6_address_is_link_local_unicast (&view->dst_ip.ip6))
+    {
+      const ip6_address_t *local =
+	ip6_get_link_local_address (view->rx_sw_if_index);
+      return local && ip6_address_is_equal (local, &view->dst_ip.ip6);
+    }
+
+  u32 fib_index = fib_table_get_index_for_sw_if_index (
+    is_ip6 ? FIB_PROTOCOL_IP6 : FIB_PROTOCOL_IP4, view->rx_sw_if_index);
+  return fib_index != ~0 && ip_is_local (fib_index, &view->dst_ip, !is_ip6);
+}
+
 static_always_inline bool
 lcp_ip_local_metadata_find (vlib_main_t *vm, vlib_buffer_t *b, bool is_ip6,
 			    lcp_ip_metadata_t *metadata)
@@ -308,7 +327,8 @@ lcp_ip_producer_inline (vlib_main_t *vm, vlib_node_runtime_t *node,
 	      metadata_source = 1;
 	    }
 
-	  bool parsed = lcp_packet_parse (vm, b, packet_context, metadata_ptr,
+	  bool parsed = lcp_packet_parse_for_match (vm, b, packet_context, metadata_ptr,
+                                  adapter == LCP_IP_ADAPTER_MULTICAST,
 				  &view);
 	  if (parsed && adapter == LCP_IP_ADAPTER_LOCAL && shallow_enabled &&
 	      (view.state & LCP_MATCH_STATE_FRAGMENT))
@@ -364,6 +384,14 @@ lcp_ip_producer_inline (vlib_main_t *vm, vlib_node_runtime_t *node,
               view.ip_protocol == IP_PROTOCOL_IPSEC_ESP &&
               lcp_ip_local_proto_registered (view.ip_protocol, is_ip6))
             view.state &= ~LCP_MATCH_STATE_HOST_BOUND;
+
+	  if (adapter == LCP_IP_ADAPTER_LEGACY && !copp_processed && parsed &&
+	      view.ip_protocol == IP_PROTOCOL_TCP &&
+	      (view.valid_fields & LCP_MATCH_FIELD_L4_PORTS) &&
+	      (view.l4_src_port == IP_PORT_BGP ||
+	       view.l4_dst_port == IP_PORT_BGP) &&
+	      !lcp_bgp_destination_is_local (&view, is_ip6))
+	    parsed = false;
 
 	  if (!copp_processed && vnet_buffer2 (b)->trap_id == LCP_TRAP_INVALID &&
 	      parsed &&
@@ -812,7 +840,7 @@ lcp_l2_producer_inline (vlib_main_t *vm, vlib_node_runtime_t *node,
 	    }
 
 	  vnet_buffer2 (b)->trap_id = LCP_TRAP_INVALID;
-	  if (lcp_packet_parse (vm, b, context, NULL, &view) &&
+	  if (lcp_packet_parse_for_match (vm, b, context, NULL, false, &view) &&
 	      lcp_match_select (&view, &result) &&
 	      !lcp_l2_dhcp_is_bvi_bound (b, result.trap_type))
 	    {
@@ -992,7 +1020,7 @@ lcp_l2_nonip_punt_buffer (vlib_main_t *vm, vlib_node_runtime_t *node,
               vlib_buffer_advance (b, -(word) l2_len);
             }
         }
-      else if (lcp_packet_parse (vm, b, LCP_MATCH_CTX_L2_DIRECT, NULL,
+      else if (lcp_packet_parse_for_match (vm, b, LCP_MATCH_CTX_L2_DIRECT, NULL, false,
                                  &view) &&
                lcp_match_select (&view, &result))
         trap_id = result.trap_type;
