@@ -37,7 +37,7 @@
 #define HQOS_NODE_MAX_SUBPORT_PER_PORT    (8)
 #define HQOS_NODE_MAX_PIPE_PER_SUBPORT    (65536)
 
-#define HQOS_MAX_USER                     (1 << 17) //128k
+#define HQOS_MAX_USER                     (1 << 18) //256k
 #define HQOS_MAX_USER_GROUP               (128)
 #define HQOS_MAX_USER_GROUP_PER_PORT      (HQOS_NODE_MAX_SUBPORT_PER_PORT)
 #define HQOS_MAX_USER_PER_USER_GROUP      (HQOS_NODE_MAX_PIPE_PER_SUBPORT)
@@ -102,8 +102,9 @@ typedef struct _hqos_user
 
     u8 tc_queue_weight[HQOS_SCHED_BE_QUEUES_PER_PIPE];
 
-    CLIB_CACHE_LINE_ALIGN_MARK(cacheline1);
-    u8 tag[64];
+    //64 - HQOS_SCHED_BE_QUEUES_PER_PIPE
+    u8 tag[64 - HQOS_SCHED_BE_QUEUES_PER_PIPE];
+
 } hqos_user_t;
 
 STATIC_ASSERT ((sizeof (hqos_user_t) <= CLIB_CACHE_LINE_BYTES * 3),
