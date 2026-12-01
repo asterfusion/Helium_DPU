@@ -449,16 +449,111 @@ VLIB_CLI_COMMAND(geoip_index_lookup_code_command, static) = {
 
 
 
-int update_geosite_trie(domain_trie_t *new_trie)
+static u16
+geosite_reload_lookup (void *db, const char *country_code)
+{
+    domain_trie_t *trie = db;
+    uword *index = hash_get_mem(trie->country_code_index_by_str,
+                                country_code);
+
+    return index ? (u16) index[0] : GEO_CFG;
+}
+
+static u16
+geoip_reload_lookup (void *db, const char *country_code)
+{
+    geoip_db_t *trie = db;
+    uword *index = hash_get_mem(trie->country_code_index_by_str,
+                                country_code);
+
+    return index ? (u16) index[0] : GEO_CFG;
+}
+
+static acl_geo_rules_reload_fn_t
+geosite_get_acl_reload_fn (void)
+{
+    return (acl_geo_rules_reload_fn_t) vlib_get_plugin_symbol(
+        "acl_plugin.so", "acl_geo_rules_reload");
+}
+
+static void
+geosite_clear_resolved_cache (geosite_main_t *gmp)
+{
+    clib_bihash_free_16_8(&gmp->resolved_ip_hash);
+    pool_free(gmp->resolved_pool);
+    pool_alloc(gmp->resolved_pool, gmp->resolved_pool_max_entries);
+    clib_bihash_init_16_8(&gmp->resolved_ip_hash,
+                          "geosite resolved ip",
+                          GEOSITE_RESOLVED_HASH_BUCKETS,
+                          GEOSITE_RESOLVED_HASH_MEMORY);
+}
+
+static void
+geo_reload_print_stats(vlib_main_t *vm, const char *name,
+                       u32 country_code_count,
+                       geo_reload_stats_t *stats)
+{
+    geo_reload_invalid_code_t *invalid;
+    u8 *invalid_codes = 0;
+
+    vlib_cli_output(vm, "%s data loaded.", name);
+
+    vec_foreach(invalid, stats->invalid_codes)
+    {
+        if (vec_len(invalid_codes) > 0)
+            invalid_codes = format(invalid_codes, ", ");
+        invalid_codes = format(invalid_codes, "%s",
+                               invalid->country_code);
+    }
+
+    if (vec_len(invalid_codes) > 0)
+        vlib_cli_output(vm, "Invalid country codes: %v", invalid_codes);
+
+    vlib_cli_output(vm, "Country codes loaded: %u", country_code_count);
+    vec_free(invalid_codes);
+}
+
+int update_geosite_trie(domain_trie_t *new_trie,
+                        geo_reload_stats_t *stats)
 {
     geosite_main_t * gmp = &geosite_main;
     domain_trie_t *old_trie = gmp->domain_trie;
+    acl_geo_rules_reload_fn_t reload_rules;
+    u32 *old_active_refcnt = 0;
+    u8 old_feature_enabled = 0;
+    int rv;
+
+    reload_rules = geosite_get_acl_reload_fn();
+    if (reload_rules == NULL)
+        return -1;
 
     vlib_worker_thread_barrier_sync (gmp->vlib_main);
     gmp->domain_trie = new_trie;
+    rv = reload_rules(1, new_trie, geosite_reload_lookup, stats);
+    if (rv == 0)
+    {
+        old_active_refcnt = gmp->active_geosite_refcnt;
+        old_feature_enabled = gmp->global_feature_enabled;
+        gmp->active_geosite_refcnt = stats->active_geosite_refcnt;
+        stats->active_geosite_refcnt = 0;
+        gmp->global_geosite_rule_refcnt =
+            stats->global_geosite_rule_refcnt;
+        gmp->global_feature_enabled =
+            gmp->global_geosite_rule_refcnt > 0;
+        geosite_clear_resolved_cache(gmp);
+    }
+    else
+        gmp->domain_trie = old_trie;
     vlib_worker_thread_barrier_release (gmp->vlib_main);
-    domain_trie_free(old_trie);
 
+    if (rv < 0)
+        return rv;
+
+    vec_free(old_active_refcnt);
+    if (old_feature_enabled != gmp->global_feature_enabled)
+        geosite_enable_disable_all_interfaces(
+            gmp, gmp->global_feature_enabled);
+    domain_trie_free(old_trie);
     return 0;
 }
 
@@ -469,13 +564,21 @@ geosite_load_command_fn(vlib_main_t *vm, unformat_input_t *input, vlib_cli_comma
     const char *path = NULL;
     u8 *filename = 0;
     domain_trie_t *new_trie = NULL;
+    geo_reload_stats_t stats = {0};
+    u32 country_code_count;
     geosite_load_default = false;
-    while (unformat_check_input(input) != UNFORMAT_END_OF_INPUT)
+    if (unformat_check_input(input) != UNFORMAT_END_OF_INPUT)
     {
         if (unformat(input, "%s", &filename))
             path = (const char *)filename;
         else
             return clib_error_return(0, "Invalid input for file path.");
+
+        if (unformat_check_input(input) != UNFORMAT_END_OF_INPUT)
+        {
+            vec_free(filename);
+            return clib_error_return(0, "Only one file path is allowed.");
+        }
     }
 
     if (!path)
@@ -492,28 +595,21 @@ geosite_load_command_fn(vlib_main_t *vm, unformat_input_t *input, vlib_cli_comma
     if (load_geosite_dat(path, new_trie) < 0)
     {
         vec_free(filename);
-        if(load_geosite_dat(default_path, new_trie)<0)
-        {
-
-            vec_free(filename);
-            clib_mem_free(new_trie);
-
-            return clib_error_return(0, "Failed to load geosite from %s", path);
-        }
-
-        vlib_cli_output(vm, "Load default geosite from: %s", default_path);
-        geosite_load_default = true;
-      
+        clib_mem_free(new_trie);
+        return clib_error_return(0, "Failed to load geosite from %s", path);
     }
-    if (update_geosite_trie(new_trie) < 0)
+    country_code_count = pool_elts(new_trie->country_codes);
+    if (update_geosite_trie(new_trie, &stats) < 0)
     {
         vec_free(filename);
-        clib_mem_free(new_trie);
+        domain_trie_free(new_trie);
         return clib_error_return(0, "Failed to update geosite from %s", path);
     }
 
     vec_free(filename);
-    vlib_cli_output(vm, "Geosite loaded successfully.");
+    geosite_load_default = path == default_path;
+    geo_reload_print_stats(vm, "Geosite", country_code_count, &stats);
+    vec_free(stats.invalid_codes);
     return 0;
 }
 
@@ -727,16 +823,46 @@ VLIB_CLI_COMMAND (geoip_lookup_command, static) = {
 };
 /* *INDENT-ON* */
 
-int update_geoip_trie(geoip_db_t *new_trie)
+int update_geoip_trie(geoip_db_t *new_trie,
+                      geo_reload_stats_t *stats)
 {
     geosite_main_t * gmp = &geosite_main;
     geoip_db_t *old_trie = gmp->geoip_trie;
+    acl_geo_rules_reload_fn_t reload_rules;
+    u32 *old_active_refcnt = 0;
+    u8 old_feature_enabled = 0;
+    int rv;
+
+    reload_rules = geosite_get_acl_reload_fn();
+    if (reload_rules == NULL)
+        return -1;
 
     vlib_worker_thread_barrier_sync (gmp->vlib_main);
     gmp->geoip_trie = new_trie;
+    rv = reload_rules(0, new_trie, geoip_reload_lookup, stats);
+    if (rv == 0)
+    {
+        old_active_refcnt = gmp->active_geosite_refcnt;
+        old_feature_enabled = gmp->global_feature_enabled;
+        gmp->active_geosite_refcnt = stats->active_geosite_refcnt;
+        stats->active_geosite_refcnt = 0;
+        gmp->global_geosite_rule_refcnt =
+            stats->global_geosite_rule_refcnt;
+        gmp->global_feature_enabled =
+            gmp->global_geosite_rule_refcnt > 0;
+    }
+    else
+        gmp->geoip_trie = old_trie;
     vlib_worker_thread_barrier_release (gmp->vlib_main);
-    geoip_db_free(old_trie);
 
+    if (rv < 0)
+        return rv;
+
+    vec_free(old_active_refcnt);
+    if (old_feature_enabled != gmp->global_feature_enabled)
+        geosite_enable_disable_all_interfaces(
+            gmp, gmp->global_feature_enabled);
+    geoip_db_free(old_trie);
     return 0;
 }
 static clib_error_t *
@@ -746,13 +872,21 @@ geoip_load_command_fn(vlib_main_t *vm, unformat_input_t *input, vlib_cli_command
     const char *path = NULL;
     u8 *filename = 0;
     geoip_db_t *new_trie = NULL;
+    geo_reload_stats_t stats = {0};
+    u32 country_code_count;
     geoip_load_default = false;
-    while (unformat_check_input(input) != UNFORMAT_END_OF_INPUT)
+    if (unformat_check_input(input) != UNFORMAT_END_OF_INPUT)
     {
         if (unformat(input, "%s", &filename))
             path = (const char *)filename;
         else
             return clib_error_return(0, "Invalid input for file path.");
+
+        if (unformat_check_input(input) != UNFORMAT_END_OF_INPUT)
+        {
+            vec_free(filename);
+            return clib_error_return(0, "Only one file path is allowed.");
+        }
     }
 
     if (!path)
@@ -763,29 +897,21 @@ geoip_load_command_fn(vlib_main_t *vm, unformat_input_t *input, vlib_cli_command
     new_trie = geoip_db_load(path);
     if (new_trie == NULL)
     {
-
-       new_trie = geoip_db_load(default_path);
-        if (new_trie == NULL)
-        {
-            vec_free(filename);
-            clib_mem_free(new_trie);
-            return clib_error_return(0, "Failed to load geoip from %s", path);
-        }    
-        vlib_cli_output(vm, "Load default geoip from: %s", default_path);
-        geoip_load_default = true;        
-        
+        vec_free(filename);
+        return clib_error_return(0, "Failed to load geoip from %s", path);
     }
-    if (update_geoip_trie(new_trie) < 0)
+    country_code_count = pool_elts(new_trie->country_codes);
+    if (update_geoip_trie(new_trie, &stats) < 0)
     {
         vec_free(filename);
-        clib_mem_free(new_trie);
+        geoip_db_free(new_trie);
         return clib_error_return(0, "Failed to load geoip from %s", path);
     }
 
     vec_free(filename);
-
-
-    vlib_cli_output(vm, "Geoip loaded successfully.");
+    geoip_load_default = path == default_path;
+    geo_reload_print_stats(vm, "Geoip", country_code_count, &stats);
+    vec_free(stats.invalid_codes);
     return 0;
 }
 
@@ -902,6 +1028,7 @@ static int geosite_load(bool is_geosite){
     const char *default_geosite_path = "/etc/sonic/vpp/geosite.dat";
     const char *default_geoip_path = "/etc/sonic/vpp/geoip.dat";
     int rv = 0;
+    geo_reload_stats_t stats = {0};
     GEOSITE2_INFO("Loading %s from: %s",is_geosite ? "geosite": "geoip", is_geosite ? default_geosite_path:default_geoip_path);
     if(is_geosite){
         domain_trie_t *new_trie = NULL;
@@ -918,10 +1045,9 @@ static int geosite_load(bool is_geosite){
             clib_mem_free(new_trie);
             return -1;
         }
-        if (update_geosite_trie(new_trie) < 0)
+        if (update_geosite_trie(new_trie, &stats) < 0)
         {
-            
-            clib_mem_free(new_trie);
+            domain_trie_free(new_trie);
             return -1;
         }
 
@@ -938,15 +1064,18 @@ static int geosite_load(bool is_geosite){
             
             return -1;
         }
-        if (update_geoip_trie(new_trie) < 0)
+        if (update_geoip_trie(new_trie, &stats) < 0)
         {
-            
-            clib_mem_free(new_trie);
+            geoip_db_free(new_trie);
             return -1;
         }
 
     }
-return rv;
+
+    if (vec_len(stats.invalid_codes) > 0)
+        rv = -2;
+    vec_free(stats.invalid_codes);
+    return rv;
 
 }
 
@@ -956,49 +1085,23 @@ return rv;
 __clib_export
 u16 geosite_get_index_by_country_code(char *country_code)
 {
-  
-    geosite_main_t *gmp = &geosite_main;
-    u16 i;
-    u32 country_code_len = strlen(country_code);
-    if (!gmp->domain_trie)
+    domain_trie_t *trie = geosite_main.domain_trie;
+
+    if (trie == NULL)
         return ~0;
-   
-    for (i = 0; i < vec_len(gmp->domain_trie->country_codes); i++) {
-        char *cc = gmp->domain_trie->country_codes[i];
-        
-        
-          if(!memcmp(cc, country_code, country_code_len)) {
-            return i; 
-        }
-    }
-    
-    return ~0;
+
+    return geosite_reload_lookup(trie, country_code);
 }
 
 __clib_export
 u16 geoip_get_index_by_country_code(char *country_code)
 {
-     geoip_db_t *db = geosite_main.geoip_trie;
-    
-    u16 i;
+    geoip_db_t *db = geosite_main.geoip_trie;
 
-     if (db == NULL)
-    {
-        
+    if (db == NULL)
         return ~0;
-    }
-   
-    for (i = 0; i < vec_len(db->country_codes); i++) {
-        char *cc =db->country_codes[i];
-        
-        
 
-                if(strcmp(cc, country_code) == 0) {
-            return i; 
-        }
-    }
-    
-    return ~0;
+    return geoip_reload_lookup(db, country_code);
 }
 
 __clib_export

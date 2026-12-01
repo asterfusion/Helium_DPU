@@ -33,6 +33,7 @@
 #define GEOSITE_RESOLVED_POOL_MAX_ENTRIES 160000
 #define GEOSITE_RESOLVED_HASH_BUCKETS 65536
 #define GEOSITE_RESOLVED_HASH_MEMORY (64 << 20)
+#define GEO_COUNTRY_CODE_LEN 32
 #ifndef GEO_CFG
 #define GEO_CFG 0XFFFF
 #endif
@@ -50,6 +51,29 @@ typedef struct
 
     geosite_resolved_ref_t refs[GEOSITE_RESOLVED_MAX_REFS];
 } geosite_resolved_entry_t;
+
+typedef struct
+{
+    u8 country_code[GEO_COUNTRY_CODE_LEN];
+    u32 rule_count;
+} geo_reload_invalid_code_t;
+
+typedef struct
+{
+    u32 rules_scanned;
+    u32 rules_updated;
+    geo_reload_invalid_code_t *invalid_codes;
+    u32 *active_geosite_refcnt;
+    u32 global_geosite_rule_refcnt;
+} geo_reload_stats_t;
+
+typedef u16 (*geo_reload_lookup_fn_t) (void *db, const char *country_code);
+
+typedef int (*acl_geo_rules_reload_fn_t) (
+    u8 is_geosite,
+    void *db,
+    geo_reload_lookup_fn_t lookup,
+    geo_reload_stats_t *stats);
 
 static_always_inline void
 geosite_resolved_make_ip4_key (clib_bihash_kv_16_8_t *kv,

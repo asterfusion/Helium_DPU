@@ -378,6 +378,10 @@ single_acl_match_5tuple (acl_main_t * am, u32 acl_index, fa_5tuple_t * pkt_5tupl
   for (i = 0; i < vec_len(acl_rules); i++)
     {
       r = &acl_rules[i];
+      if (acl_rule_geo_resolution_failed (r))
+	{
+	  continue;
+	}
       if (is_ip6 != r->is_ipv6)
 	{
 	  continue;
@@ -518,6 +522,10 @@ single_acl_match_5tuple_sai (acl_main_t * am, u32 acl_index, fa_5tuple_t * pkt_5
   for (i = 0; i < vec_len(acl_rules); i++)
     {
       r = &acl_rules[i];
+      if (acl_rule_geo_resolution_failed (r))
+	{
+	  continue;
+	}
       if (is_ip6 != r->is_ipv6)
 	{
 	  continue;
@@ -854,6 +862,9 @@ match_portranges(acl_main_t *am, fa_5tuple_t *match, u32 index)
 always_inline int
 single_rule_match_5tuple (acl_rule_t * r, int is_ip6, fa_5tuple_t * pkt_5tuple)
 {
+  if (acl_rule_geo_resolution_failed (r))
+    return 0;
+
   if(r->src_sw_if_index)
   {
       if(pkt_5tuple->src_sw_if_index != r->src_sw_if_index)

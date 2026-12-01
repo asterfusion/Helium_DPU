@@ -81,6 +81,8 @@ acl_list_needs_geosite (acl_main_t *am, u32 acl_index)
   a = pool_elt_at_index (am->acls, acl_index);
   vec_foreach (r, a->rules)
     {
+      if (acl_rule_geo_resolution_failed (r))
+	continue;
       if (r->geosite_cc_index != GEO_CFG)
 	return 1;
     }
@@ -100,6 +102,8 @@ acl_list_needs_geoip (acl_main_t *am, u32 acl_index)
   a = pool_elt_at_index (am->acls, acl_index);
   vec_foreach (r, a->rules)
     {
+      if (acl_rule_geo_resolution_failed (r))
+	continue;
       if (r->geoip_cc_index != GEO_CFG)
 	return 1;
     }
