@@ -430,9 +430,26 @@ lcp_copp_ip_features_set (u32 phy_sw_if_index, u8 enable)
 			       phy_sw_if_index, enable, NULL, 0);
 }
 
+static void
+lcp_l2_vrrp_feature_set (const vnet_sw_interface_t *sw, u8 enable)
+{
+  if (!sw || sw->type != VNET_SW_INTERFACE_TYPE_SUB ||
+      !sw->sub.eth.flags.one_tag || sw->sub.eth.flags.exact_match ||
+      sw->sub.eth.flags.qinq_carrier)
+    return;
+
+  vnet_l2_feature_enable_disable ("l2-input-ip4", "linux-cp-l2-vrrp-punt",
+				  sw->sw_if_index, enable, NULL, 0);
+  vnet_l2_feature_enable_disable ("l2-input-ip6", "linux-cp-l2-vrrp-punt",
+				  sw->sw_if_index, enable, NULL, 0);
+}
+
 void
 lcp_copp_features_set (u32 phy_sw_if_index, u8 enable)
 {
+  /* Explicit punt configuration takes over from the VLAN VRRP default. */
+  lcp_l2_vrrp_feature_set (
+    vnet_get_sw_interface_or_null (vnet_get_main (), phy_sw_if_index), 0);
   lcp_copp_input_feature_set (phy_sw_if_index, enable);
   lcp_copp_ip_features_set (phy_sw_if_index, enable);
 
@@ -844,6 +861,8 @@ lcp_itf_interface_add_del (vnet_main_t *vnm, u32 sw_if_index, u32 is_add)
   if (sw && sw->type == VNET_SW_INTERFACE_TYPE_SUB &&
       sw->sub.eth.flags.qinq_carrier)
     lcp_qinq_carrier_features_set (sw_if_index, is_add);
+  else
+    lcp_l2_vrrp_feature_set (sw, is_add);
 
   if (!is_add)
     /* remove any interface pair we have for this interface */
@@ -1594,6 +1613,8 @@ lcp_interface_init (vlib_main_t *vm)
       if (sw->type == VNET_SW_INTERFACE_TYPE_SUB &&
 	  sw->sub.eth.flags.qinq_carrier)
 	lcp_qinq_carrier_features_set (sw->sw_if_index, 1);
+      else
+	lcp_l2_vrrp_feature_set (sw, 1);
     }
 
   return NULL;
