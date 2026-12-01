@@ -39,8 +39,12 @@ typedef struct
   u8 tcp_flags_mask;
   u16 rule_id;
   u32 src_sw_if_index;
+  u8 geosite_country_code[32];
+  u8 geoip_country_code[32];
   u16 geosite_cc_index;
   u16 geoip_cc_index;
+  u8 geosite_resolution_failed;
+  u8 geoip_resolution_failed;
   
   u64 action_expand_bitmap; 
   u32 policer_index;
@@ -50,6 +54,11 @@ typedef struct
   u8  dscp;
 } acl_rule_t;
 
+static_always_inline int
+acl_rule_geo_resolution_failed (const acl_rule_t *r)
+{
+  return r->geosite_resolution_failed || r->geoip_resolution_failed;
+}
+
 
 #endif // included_acl_types_h
-

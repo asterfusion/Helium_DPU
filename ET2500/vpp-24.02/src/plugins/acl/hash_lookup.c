@@ -498,6 +498,8 @@ hash_acl_apply(acl_main_t *am, u32 lc_index, int acl_index, u32 acl_position)
       (acl_index < ACL_APPLIED_HASH_MAX_ACLS)) {
     /* the ACL was not bound to any lc before: insert its rules into the bihash */
     for(i=0; i < vec_len(ha->rules); i++) {
+      if (acl_rule_geo_resolution_failed (&am->acls[acl_index].rules[i]))
+        continue;
       activate_applied_ace_hash_entry(am, ahace_index(acl_index, i));
     }
   }
@@ -826,6 +828,8 @@ void hash_acl_add(acl_main_t *am, int acl_index)
   if ((vec_len(ha->lc_index_list) > 0) &&
       (acl_index < ACL_APPLIED_HASH_MAX_ACLS)) {
     for(i=0; i < vec_len(ha->rules); i++) {
+      if (acl_rule_geo_resolution_failed (&acl_rules[i]))
+        continue;
       activate_applied_ace_hash_entry(am, ahace_index(acl_index, i));
     }
     u32 *lc_index;
