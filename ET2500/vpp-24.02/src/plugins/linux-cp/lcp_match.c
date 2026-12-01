@@ -116,6 +116,15 @@ lcp_match_l4_port (const lcp_packet_view_t *view, const void *data)
   return view->l4_src_port == d->port || view->l4_dst_port == d->port;
 }
 
+enum
+{
+  LCP_BFD_ECHO_PORT = 3785,
+  LCP_DHCP4_SERVER_PORT = 67,
+  LCP_DHCP4_CLIENT_PORT = 68,
+  LCP_DHCP6_CLIENT_PORT = 546,
+  LCP_DHCP6_SERVER_PORT = 547,
+};
+
 /* Linux BFD echo sends to its own address through the peer's MAC.  Catch
  * the returning packet before ip4-local rejects its local source address.
  * Transit echo must still follow the normal forwarding path. */
@@ -131,7 +140,7 @@ lcp_match_bfd_echo4_local_return (const lcp_packet_view_t *view,
 
   (void) data;
   if (!b || view->ip_version != 4 ||
-      view->ip_protocol != IP_PROTOCOL_UDP || view->l4_dst_port != 3785 ||
+      view->ip_protocol != IP_PROTOCOL_UDP || view->l4_dst_port != LCP_BFD_ECHO_PORT ||
       view->src_ip.ip4.as_u32 != view->dst_ip.ip4.as_u32 ||
       (view->state & LCP_MATCH_STATE_FRAGMENT) ||
       view->dst_ip.ip4.as_u32 == 0 ||
@@ -152,7 +161,7 @@ lcp_match_bfd_echo4_local_return (const lcp_packet_view_t *view,
       ip4_get_fragment_offset (ip) || ip4_get_fragment_more (ip))
     return false;
   udp = (const void *) ((const u8 *) ip + ihl);
-  if (clib_net_to_host_u16 (udp->dst_port) != 3785 ||
+  if (clib_net_to_host_u16 (udp->dst_port) != LCP_BFD_ECHO_PORT ||
       clib_net_to_host_u16 (udp->length) != length - ihl)
     return false;
 
@@ -255,8 +264,8 @@ lcp_match_dhcp4_client_reply (const lcp_packet_view_t *view, const void *data)
 
   (void) data;
   if (!b || view->ip_version != 4 ||
-      view->ip_protocol != IP_PROTOCOL_UDP || view->l4_src_port != 67 ||
-      view->l4_dst_port != 68 ||
+      view->ip_protocol != IP_PROTOCOL_UDP || view->l4_src_port != LCP_DHCP4_SERVER_PORT ||
+      view->l4_dst_port != LCP_DHCP4_CLIENT_PORT ||
       (view->state & LCP_MATCH_STATE_FRAGMENT) ||
       view->dst_ip.ip4.as_u32 == 0 || view->dst_ip.ip4.as_u32 == ~0 ||
       ip4_address_is_multicast (&view->dst_ip.ip4))
@@ -280,8 +289,8 @@ lcp_match_dhcp4_client_reply (const lcp_packet_view_t *view, const void *data)
       ip4_get_fragment_more (ip))
     return false;
   udp = (const void *) ((const u8 *) ip + ihl);
-  if (clib_net_to_host_u16 (udp->src_port) != 67 ||
-      clib_net_to_host_u16 (udp->dst_port) != 68 ||
+  if (clib_net_to_host_u16 (udp->src_port) != LCP_DHCP4_SERVER_PORT ||
+      clib_net_to_host_u16 (udp->dst_port) != LCP_DHCP4_CLIENT_PORT ||
       clib_net_to_host_u16 (udp->length) != length - ihl)
     return false;
   dhcp = (const void *) (udp + 1);
@@ -307,8 +316,8 @@ lcp_match_dhcp6_client_reply (const lcp_packet_view_t *view, const void *data)
 
   (void) data;
   if (!b || view->ip_version != 6 ||
-      view->ip_protocol != IP_PROTOCOL_UDP || view->l4_src_port != 547 ||
-      view->l4_dst_port != 546 ||
+      view->ip_protocol != IP_PROTOCOL_UDP || view->l4_src_port != LCP_DHCP6_SERVER_PORT ||
+      view->l4_dst_port != LCP_DHCP6_CLIENT_PORT ||
       (view->state & LCP_MATCH_STATE_FRAGMENT) ||
       !ip6_address_is_link_local_unicast (&view->dst_ip.ip6) ||
       !lcp_dhcp_client_interface (view))
@@ -337,8 +346,8 @@ lcp_match_dhcp6_client_reply (const lcp_packet_view_t *view, const void *data)
       offset + sizeof (*udp) + sizeof (*dhcp) > length)
     return false;
   udp = (const void *) ((const u8 *) ip + offset);
-  if (clib_net_to_host_u16 (udp->src_port) != 547 ||
-      clib_net_to_host_u16 (udp->dst_port) != 546 ||
+  if (clib_net_to_host_u16 (udp->src_port) != LCP_DHCP6_SERVER_PORT ||
+      clib_net_to_host_u16 (udp->dst_port) != LCP_DHCP6_CLIENT_PORT ||
       clib_net_to_host_u16 (udp->length) != length - offset)
     return false;
 
@@ -360,8 +369,8 @@ lcp_match_dhcp4_broadcast (const lcp_packet_view_t *view, const void *data)
 
   (void) data;
   if (view->ip_protocol != IP_PROTOCOL_UDP ||
-      !(view->l4_src_port == 67 || view->l4_src_port == 68 ||
-        view->l4_dst_port == 67 || view->l4_dst_port == 68))
+      !(view->l4_src_port == LCP_DHCP4_SERVER_PORT || view->l4_src_port == LCP_DHCP4_CLIENT_PORT ||
+        view->l4_dst_port == LCP_DHCP4_SERVER_PORT || view->l4_dst_port == LCP_DHCP4_CLIENT_PORT))
     return false;
   if (view->dst_ip.ip4.as_u32 == 0xffffffff)
     return true;
@@ -393,7 +402,7 @@ lcp_match_dhcp6_client_multicast (const lcp_packet_view_t *view,
 
   (void) data;
   return view->ip_protocol == IP_PROTOCOL_UDP &&
-	 view->l4_src_port == 546 && view->l4_dst_port == 547 &&
+	 view->l4_src_port == LCP_DHCP6_CLIENT_PORT && view->l4_dst_port == LCP_DHCP6_SERVER_PORT &&
 	 ip6_address_is_equal (&view->dst_ip.ip6, &dhcp6_servers);
 }
 
@@ -549,6 +558,8 @@ lcp_classify_ldp (const lcp_packet_view_t *view)
                        LCP_MATCH_FIELD_IP_PROTOCOL |                 \
                        LCP_MATCH_FIELD_L4_PORTS,                     \
     .matches = lcp_match_bfd_echo4_local_return,                       \
+    .udp_ports = { LCP_BFD_ECHO_PORT },                                 \
+    .udp_port_count = 1,                                                \
   },
 #define LCP_DHCP4_CLIENT_REPLY_RULE(id, rule_name)                    \
   {                                                                  \
@@ -558,6 +569,8 @@ lcp_classify_ldp (const lcp_packet_view_t *view)
                        LCP_MATCH_FIELD_IP_PROTOCOL |                  \
                        LCP_MATCH_FIELD_L4_PORTS,                      \
     .matches = lcp_match_dhcp4_client_reply,                           \
+    .udp_ports = { LCP_DHCP4_SERVER_PORT },                             \
+    .udp_port_count = 1,                                                \
   },
 #define LCP_DHCP4_BROADCAST_RULE(id, rule_name)                         \
   {                                                                     \
@@ -567,6 +580,8 @@ lcp_classify_ldp (const lcp_packet_view_t *view)
 		       LCP_MATCH_FIELD_IP_PROTOCOL |                     \
 		       LCP_MATCH_FIELD_L4_PORTS,                          \
     .matches = lcp_match_dhcp4_broadcast,                        \
+    .udp_ports = { LCP_DHCP4_SERVER_PORT, LCP_DHCP4_CLIENT_PORT },      \
+    .udp_port_count = 2,                                                \
   },
 #define LCP_DHCP6_MULTICAST_RULE(id, rule_name)                        \
   {                                                                     \
@@ -576,6 +591,8 @@ lcp_classify_ldp (const lcp_packet_view_t *view)
 		       LCP_MATCH_FIELD_IP_PROTOCOL |                    \
 		       LCP_MATCH_FIELD_L4_PORTS,                         \
     .matches = lcp_match_dhcp6_client_multicast,                       \
+    .udp_ports = { LCP_DHCP6_CLIENT_PORT },                             \
+    .udp_port_count = 1,                                                \
   },
 #define LCP_DHCP6_CLIENT_REPLY_RULE(id, rule_name)                    \
   {                                                                  \
@@ -585,6 +602,8 @@ lcp_classify_ldp (const lcp_packet_view_t *view)
                        LCP_MATCH_FIELD_IP_PROTOCOL |                \
                        LCP_MATCH_FIELD_L4_PORTS,                    \
     .matches = lcp_match_dhcp6_client_reply,                          \
+    .udp_ports = { LCP_DHCP6_SERVER_PORT },                             \
+    .udp_port_count = 1,                                                \
   },
 #define LCP_LDP_RULE(id, rule_name, ctx)                                 \
   {                                                                      \
@@ -934,6 +953,8 @@ lcp_parse_ip4 (const u8 *data, u32 available, lcp_packet_view_t *view)
       view->valid_fields |= LCP_MATCH_FIELD_L4_PORTS;
       view->state |= LCP_MATCH_STATE_TRUSTED_L4;
       if (ip4->protocol == IP_PROTOCOL_TCP &&
+          (view->l4_src_port == 646 || view->l4_dst_port == 646 ||
+           view->l4_src_port == 8888 || view->l4_dst_port == 8888) &&
 	  ihl + sizeof (tcp_header_t) <= available)
 	{
 	  const tcp_header_t *tcp = (const void *) (data + ihl);
@@ -1027,6 +1048,8 @@ lcp_parse_ip6 (vlib_buffer_t *b, const u8 *data, u32 available,
       view->valid_fields |= LCP_MATCH_FIELD_L4_PORTS;
       view->state |= LCP_MATCH_STATE_TRUSTED_L4;
       if (protocol == IP_PROTOCOL_TCP &&
+          (view->l4_src_port == 646 || view->l4_dst_port == 646 ||
+           view->l4_src_port == 8888 || view->l4_dst_port == 8888) &&
 	  offset + sizeof (tcp_header_t) <= available)
 	{
 	  const tcp_header_t *tcp = (const void *) (data + offset);
@@ -1169,27 +1192,303 @@ lcp_candidate_add (lcp_trap_candidate_t *candidates,
     }
 }
 
-static void
-lcp_match_rules_collect (const lcp_packet_view_t *view,
-			 lcp_trap_candidate_t *candidates)
+/* Only plain on-wire TCP/UDP packets use this filter. Rules with no known
+ * transport prerequisite keep the entire protocol eligible. */
+typedef struct
 {
-  for (u32 i = 0; i < ARRAY_LEN (lcp_match_rules); i++)
+  bool unrestricted;
+  u8 *ports; /* bit 0: source, bit 1: destination */
+} lcp_transport_filter_t;
+
+static void
+lcp_allow_port (lcp_transport_filter_t *f, u16 port, u8 direction)
+{
+  vec_validate (f->ports, port);
+  f->ports[port] |= direction;
+}
+
+static void
+lcp_include_transport_rule (lcp_transport_filter_t *f, u8 proto,
+                            const lcp_match_rule_t *r, bool host_egress)
+{
+  if (r->matches == lcp_match_l4_port)
     {
-      const lcp_match_rule_t *rule = &lcp_match_rules[i];
-
-      if (!(rule->context_mask & view->context) ||
-	  (view->valid_fields & rule->required_fields) !=
-	    rule->required_fields ||
-	  !rule->matches (view, rule->match_data))
-	continue;
-
-      vl_api_lcp_trap_type_t trap_type =
-	rule->classify ? rule->classify (view) : rule->trap_type;
-
-      if (trap_type <= LCP_TRAP_INVALID || trap_type >= LCP_TRAP_N_TYPES)
-	continue;
-      lcp_candidate_add (candidates, rule, trap_type);
+      const lcp_l4_match_data_t *p = r->match_data;
+      if (!p->protocol || p->protocol == proto)
+        lcp_allow_port (f, p->port, p->direction == LCP_PORT_SRC ? 1 :
+                        p->direction == LCP_PORT_DST ? 2 : 3);
+      return;
     }
+  if (r->matches == lcp_match_ip_protocol)
+    {
+      if (*(const u8 *) r->match_data == proto)
+        f->unrestricted = true;
+      return;
+    }
+  /* These fields cannot be supplied by the plain TCP/UDP parser. The
+   * outgoing IP parser also never sets HOST_BOUND. */
+  if ((r->required_fields & (LCP_MATCH_FIELD_ICMP_TYPE |
+                             LCP_MATCH_FIELD_IGMP_TYPE)) ||
+      (host_egress && (r->required_fields & LCP_MATCH_FIELD_HOST_BOUND)))
+    return;
+  if (r->udp_port_count)
+    {
+      if (proto == IP_PROTOCOL_UDP)
+        for (u32 i = 0; i < r->udp_port_count; i++)
+          lcp_allow_port (f, r->udp_ports[i], 3);
+      return;
+    }
+  f->unrestricted = true;
+}
+
+/* EtherType rules, LLC/IS-IS and the configured MAC predicates exhaust the
+ * current L2_DIRECT table. An unfamiliar matcher keeps the full path. */
+static bool lcp_l2_unrestricted;
+static uword *lcp_l2_ethertypes;
+static u16 *lcp_l2_mac_rules;
+static bool lcp_l2_llc;
+
+static void
+lcp_include_l2_rule (u16 id)
+{
+  const lcp_match_rule_t *r = &lcp_match_rules[id];
+  u16 type;
+  if (r->matches == lcp_match_ethertype)
+    type = *(const u16 *) r->match_data;
+  else if (r->matches == lcp_match_l2_subtype)
+    type = ((const lcp_l2_subtype_match_data_t *) r->match_data)->ethertype;
+  else
+    {
+      if (r->matches == lcp_match_mac)
+        vec_add1 (lcp_l2_mac_rules, id);
+      else if (r->matches == lcp_match_isis)
+        lcp_l2_llc = true;
+      else
+        lcp_l2_unrestricted = true;
+      return;
+    }
+  lcp_l2_ethertypes = clib_bitmap_set (lcp_l2_ethertypes, type, 1);
+}
+
+static bool
+lcp_l2_can_skip (vlib_buffer_t *b)
+{
+  if (lcp_l2_unrestricted || !(b->flags & VNET_BUFFER_F_L2_HDR_OFFSET_VALID))
+    return false;
+  const ethernet_header_t *eh = ethernet_buffer_get_header (b);
+  const u8 *start = (const u8 *) eh;
+  const u8 *current = vlib_buffer_get_current (b);
+  u32 hdr = ethernet_buffer_header_size (b);
+  if (current < start || ethernet_buffer_get_vlan_count (b) > 2 ||
+      hdr < sizeof (*eh) || hdr > b->current_length + (current - start))
+    return false;
+  u16 type = clib_net_to_host_u16 (clib_mem_unaligned (start + hdr - 2, u16));
+  if ((lcp_l2_llc && type <= 1500) || clib_bitmap_get (lcp_l2_ethertypes, type))
+    return false;
+  u16 *id;
+  vec_foreach (id, lcp_l2_mac_rules)
+    {
+      const lcp_mac_match_data_t *d = lcp_match_rules[*id].match_data;
+      u64 mac = lcp_mac_to_u64 (d->source ? eh->src_address : eh->dst_address);
+      if ((mac & d->mask) == (d->value & d->mask))
+        return false;
+    }
+  return true;
+}
+
+/* A rule can belong to several contexts. Build each supported view once,
+ * including the combined transit/local view used for egress classification. */
+typedef struct
+{
+  u16 *common;
+  u16 *protocol[256];
+  lcp_transport_filter_t transport[2]; /* TCP, UDP */
+} lcp_rule_index_t;
+
+static const u32 lcp_index_contexts[] = {
+  LCP_MATCH_CTX_IP4, LCP_MATCH_CTX_IP6, LCP_MATCH_CTX_LOCAL4,
+  LCP_MATCH_CTX_LOCAL6, LCP_MATCH_CTX_L2_DIRECT, LCP_MATCH_CTX_L2_IP4,
+  LCP_MATCH_CTX_L2_IP6, LCP_MATCH_CTX_ARP,
+  LCP_MATCH_CTX_IP4 | LCP_MATCH_CTX_LOCAL4,
+  LCP_MATCH_CTX_IP6 | LCP_MATCH_CTX_LOCAL6,
+};
+static lcp_rule_index_t lcp_indices[ARRAY_LEN (lcp_index_contexts)];
+static lcp_rule_index_t *lcp_context_index[256];
+static lcp_transport_filter_t lcp_ip4_multicast_udp;
+
+/* For a negative decision the current bytes must establish a plain,
+ * nonfragmented packet. Uncertain, traced or partially parsed packets use
+ * the same parser and arbitration as before. */
+static bool
+lcp_transport_can_skip (vlib_buffer_t *b, u32 context, bool host_egress, bool multicast_arc,
+                        const lcp_ip_metadata_t *metadata)
+{
+  u32 key = context;
+  if (host_egress && context == LCP_MATCH_CTX_IP4)
+    key |= LCP_MATCH_CTX_LOCAL4;
+  if (host_egress && context == LCP_MATCH_CTX_IP6)
+    key |= LCP_MATCH_CTX_LOCAL6;
+  if (key >= ARRAY_LEN (lcp_context_index) || !lcp_context_index[key])
+    return false;
+
+  const u8 *ip = vlib_buffer_get_current (b);
+  u32 len = b->current_length;
+  if (context == LCP_MATCH_CTX_L2_IP4 || context == LCP_MATCH_CTX_L2_IP6)
+    {
+      u32 l2 = vnet_buffer (b)->l2.l2_len;
+      if (l2 >= len)
+        return false;
+      ip += l2;
+      len -= l2;
+    }
+
+  u8 proto;
+  bool ip4_group = false;
+  u32 offset;
+  if (context == LCP_MATCH_CTX_IP4 || context == LCP_MATCH_CTX_L2_IP4 ||
+      context == LCP_MATCH_CTX_LOCAL4)
+    {
+      const ip4_header_t *h = (const void *) ip;
+      if (len < sizeof (*h) || h->ip_version_and_header_length != 0x45 ||
+          ip4_get_fragment_offset (h) || ip4_get_fragment_more (h))
+        return false;
+      offset = sizeof (*h);
+      len = clib_min (len, clib_net_to_host_u16 (h->length));
+      proto = h->protocol;
+      ip4_group = multicast_arc && ip4_address_is_multicast (&h->dst_address);
+    }
+  else if (context == LCP_MATCH_CTX_IP6 || context == LCP_MATCH_CTX_L2_IP6 ||
+           context == LCP_MATCH_CTX_LOCAL6)
+    {
+      const ip6_header_t *h = (const void *) ip;
+      if (len < sizeof (*h) || (ip[0] >> 4) != 6)
+        return false;
+      offset = sizeof (*h);
+      len = clib_min (len, offset + clib_net_to_host_u16 (h->payload_length));
+      proto = h->protocol;
+    }
+  else
+    return false;
+
+  if ((proto != IP_PROTOCOL_TCP && proto != IP_PROTOCOL_UDP) ||
+      len < offset + (proto == IP_PROTOCOL_TCP ? sizeof (tcp_header_t) :
+                                                  sizeof (udp_header_t)) ||
+      (metadata && (metadata->ip_protocol != proto || !metadata->l4_ports_valid)))
+    return false;
+  const lcp_transport_filter_t *f =
+    ip4_group && proto == IP_PROTOCOL_UDP ? &lcp_ip4_multicast_udp :
+    &lcp_context_index[key]->transport[proto == IP_PROTOCOL_UDP];
+  if (f->unrestricted)
+    return false;
+  if (!f->ports)
+    return true;
+
+  const udp_header_t *l4 = (const void *) (ip + offset);
+  u16 src = metadata ? metadata->l4_src_port : clib_net_to_host_u16 (l4->src_port);
+  u16 dst = metadata ? metadata->l4_dst_port : clib_net_to_host_u16 (l4->dst_port);
+  u8 src_bits = src < vec_len (f->ports) ? f->ports[src] : 0;
+  u8 dst_bits = dst < vec_len (f->ports) ? f->ports[dst] : 0;
+  /* Outgoing replies are classified with both port orientations. */
+  return host_egress ? !(src_bits | dst_bits) :
+                       !((src_bits & 1) | (dst_bits & 2));
+}
+
+
+bool
+lcp_packet_parse_for_match (vlib_main_t *vm, vlib_buffer_t *b, u32 context,
+                            const lcp_ip_metadata_t *metadata, bool multicast_arc,
+                            lcp_packet_view_t *view)
+{
+  if (!(b->flags & VLIB_BUFFER_IS_TRACED))
+    {
+      if (context == LCP_MATCH_CTX_L2_DIRECT)
+        {
+          if (lcp_context_index[context] && lcp_l2_can_skip (b))
+            return false;
+        }
+      else if (context != LCP_MATCH_CTX_ARP &&
+               context != LCP_MATCH_CTX_LOCAL4 && context != LCP_MATCH_CTX_LOCAL6 &&
+               lcp_transport_can_skip (b, context, false, multicast_arc, metadata))
+        return false;
+    }
+  return lcp_packet_parse (vm, b, context, metadata, view);
+}
+
+static void
+lcp_index_rule (lcp_rule_index_t *index, u16 id)
+{
+  const lcp_match_rule_t *rule = &lcp_match_rules[id];
+  if (rule->required_fields & LCP_MATCH_FIELD_IP_PROTOCOL)
+    {
+      if (rule->matches == lcp_match_ip_protocol)
+        {
+          u8 protocol = *(const u8 *) rule->match_data;
+          vec_add1 (index->protocol[protocol], id);
+          return;
+        }
+      if (rule->matches == lcp_match_l4_port)
+        {
+          const lcp_l4_match_data_t *ports = rule->match_data;
+          if (ports->protocol)
+            vec_add1 (index->protocol[ports->protocol], id);
+          else
+            {
+              vec_add1 (index->protocol[IP_PROTOCOL_TCP], id);
+              vec_add1 (index->protocol[IP_PROTOCOL_UDP], id);
+            }
+          return;
+        }
+    }
+  vec_add1 (index->common, id);
+}
+
+static_always_inline bool
+lcp_collect_rule (const lcp_match_rule_t *rule, const lcp_packet_view_t *view,
+                  lcp_trap_candidate_t *candidates)
+{
+  if ((view->valid_fields & rule->required_fields) != rule->required_fields ||
+      !rule->matches (view, rule->match_data))
+    return false;
+
+  vl_api_lcp_trap_type_t trap =
+    rule->classify ? rule->classify (view) : rule->trap_type;
+  if (trap <= LCP_TRAP_INVALID || trap >= LCP_TRAP_N_TYPES)
+    return false;
+  lcp_candidate_add (candidates, rule, trap);
+  return true;
+}
+
+static_always_inline bool
+lcp_collect_indexed_rules (u16 *indices, const lcp_packet_view_t *view,
+                           lcp_trap_candidate_t *candidates)
+{
+  bool matched = false;
+  u16 *index;
+  vec_foreach (index, indices)
+    matched |= lcp_collect_rule (&lcp_match_rules[*index], view, candidates);
+  return matched;
+}
+
+static bool
+lcp_match_rules_collect (const lcp_packet_view_t *view,
+                         lcp_trap_candidate_t *candidates)
+{
+  bool matched = false;
+  lcp_rule_index_t *index = view->context < ARRAY_LEN (lcp_context_index) ?
+    lcp_context_index[view->context] : 0;
+  if (index)
+    {
+      matched = lcp_collect_indexed_rules (index->common, view, candidates);
+      if (view->valid_fields & LCP_MATCH_FIELD_IP_PROTOCOL)
+        matched |= lcp_collect_indexed_rules (
+          index->protocol[view->ip_protocol], view, candidates);
+      return matched;
+    }
+
+  for (u32 i = 0; i < ARRAY_LEN (lcp_match_rules); i++)
+    if (lcp_match_rules[i].context_mask & view->context)
+      matched |= lcp_collect_rule (&lcp_match_rules[i], view, candidates);
+  return matched;
 }
 
 static bool
@@ -1231,7 +1530,8 @@ lcp_match_select (const lcp_packet_view_t *view, lcp_match_result_t *result)
 {
   lcp_trap_candidate_t candidates[LCP_TRAP_N_TYPES] = { 0 };
 
-  lcp_match_rules_collect (view, candidates);
+  if (!lcp_match_rules_collect (view, candidates))
+    return false;
   return lcp_trap_candidate_select (candidates, result);
 }
 
@@ -1248,6 +1548,13 @@ lcp_packet_matches_egress_copp (vlib_main_t *vm, vlib_buffer_t *b,
   else
     clib_memset (result, 0, sizeof (*result));
 
+  if (!(b->flags & VLIB_BUFFER_IS_TRACED) &&
+      (context == LCP_MATCH_CTX_IP4 || context == LCP_MATCH_CTX_IP6) &&
+      lcp_transport_can_skip (b, context, true, false, NULL))
+    return false;
+  if (context == LCP_MATCH_CTX_L2_DIRECT && !(b->flags & VLIB_BUFFER_IS_TRACED) &&
+      lcp_context_index[context] && lcp_l2_can_skip (b))
+    return false;
   if (!lcp_packet_parse (vm, b, context, NULL, &view))
     return false;
 
@@ -1257,7 +1564,7 @@ lcp_packet_matches_egress_copp (vlib_main_t *vm, vlib_buffer_t *b,
   else if (context == LCP_MATCH_CTX_IP6)
     view.context = LCP_MATCH_CTX_IP6 | LCP_MATCH_CTX_LOCAL6;
 
-  lcp_match_rules_collect (&view, candidates);
+  bool matched = lcp_match_rules_collect (&view, candidates);
 
   /* Local-service and routed UDP rules commonly describe the ingress
    * destination port. Reverse ports as a second pass for Linux replies. */
@@ -1267,10 +1574,10 @@ lcp_packet_matches_egress_copp (vlib_main_t *vm, vlib_buffer_t *b,
 
       view.l4_src_port = view.l4_dst_port;
       view.l4_dst_port = src_port;
-      lcp_match_rules_collect (&view, candidates);
+      matched |= lcp_match_rules_collect (&view, candidates);
     }
 
-  return lcp_trap_candidate_select (candidates, result);
+  return matched && lcp_trap_candidate_select (candidates, result);
 }
 
 static clib_error_t *
@@ -1326,6 +1633,38 @@ lcp_match_init (vlib_main_t *vm)
 	if (rule->rule_id == lcp_match_rules[j].rule_id)
 	  return clib_error_return (0, "duplicate LCP match rule id %u",
 				    rule->rule_id);
+    }
+  STATIC_ASSERT (ARRAY_LEN (lcp_match_rules) <= 65536, "LCP rule index width");
+  for (u32 n = 0; n < ARRAY_LEN (lcp_index_contexts); n++)
+    {
+      u32 context = lcp_index_contexts[n];
+      ASSERT (context < ARRAY_LEN (lcp_context_index));
+      for (u32 i = 0; i < ARRAY_LEN (lcp_match_rules); i++)
+        if (lcp_match_rules[i].context_mask & context)
+          {
+            lcp_rule_index_t *index = &lcp_indices[n];
+            const lcp_match_rule_t *rule = &lcp_match_rules[i];
+            bool egress = context == (LCP_MATCH_CTX_IP4 | LCP_MATCH_CTX_LOCAL4) ||
+                          context == (LCP_MATCH_CTX_IP6 | LCP_MATCH_CTX_LOCAL6);
+            lcp_index_rule (index, i);
+            /* ip4-input has already selected 224/4 on this feature arc.
+             * IPv4 broadcast, unicast DHCP replies and locally returning
+             * BFD echo only need to be considered on the unicast arc. */
+            if (context == LCP_MATCH_CTX_IP4 &&
+                rule->matches != lcp_match_dhcp4_broadcast &&
+                rule->matches != lcp_match_dhcp4_client_reply &&
+                rule->matches != lcp_match_bfd_echo4_local_return)
+              lcp_include_transport_rule (&lcp_ip4_multicast_udp,
+                                          IP_PROTOCOL_UDP, rule, false);
+            if (context == LCP_MATCH_CTX_L2_DIRECT)
+              lcp_include_l2_rule (i);
+            else if (context != LCP_MATCH_CTX_ARP)
+              {
+                lcp_include_transport_rule (&index->transport[0], IP_PROTOCOL_TCP, rule, egress);
+                lcp_include_transport_rule (&index->transport[1], IP_PROTOCOL_UDP, rule, egress);
+              }
+          }
+      lcp_context_index[context] = &lcp_indices[n];
     }
   return 0;
 }

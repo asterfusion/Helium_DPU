@@ -98,6 +98,9 @@ typedef struct
   lcp_match_fn_t matches;
   lcp_classify_fn_t classify;
   const void *match_data;
+  /* Necessary UDP ports for custom predicates; either end may qualify. */
+  u16 udp_ports[2];
+  u8 udp_port_count;
 } lcp_match_rule_t;
 
 typedef struct
@@ -119,6 +122,11 @@ typedef struct
 bool lcp_packet_parse (vlib_main_t *vm, vlib_buffer_t *b, u32 context,
 		       const lcp_ip_metadata_t *metadata,
 		       lcp_packet_view_t *view);
+/* A false return also covers packets proven ineligible before full parsing.
+ * The caller only consumes the view on success (traces always fully parse). */
+bool lcp_packet_parse_for_match (vlib_main_t *vm, vlib_buffer_t *b, u32 context,
+                                 const lcp_ip_metadata_t *metadata, bool multicast_arc,
+                                 lcp_packet_view_t *view);
 void lcp_packet_view_apply_ip_metadata (lcp_packet_view_t *view,
 					const lcp_ip_metadata_t *metadata);
 bool lcp_match_select (const lcp_packet_view_t *view,
