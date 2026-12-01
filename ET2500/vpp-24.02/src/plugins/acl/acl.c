@@ -68,6 +68,8 @@ VLIB_PLUGIN_REGISTER () = {
 /* methods exported from ACL-as-a-service */
 static acl_plugin_methods_t acl_plugin;
 
+static void policy_notify_acl_change (acl_main_t *am, u32 acl_num);
+
 void *geosite_get_index_by_country_code_ptr;
 void *geosite_country_index_get_code_ptr;
 
@@ -117,7 +119,10 @@ acl_geosite_refcnt_update_rules (acl_rule_t *old_rules, acl_rule_t *new_rules)
     acl_geosite_refcnt_del (r->geosite_cc_index);
 
   vec_foreach (r, new_rules)
-    acl_geosite_refcnt_add (r->geosite_cc_index);
+    {
+      if (!acl_rule_geo_resolution_failed (r))
+	acl_geosite_refcnt_add (r->geosite_cc_index);
+    }
 }
 
 static void
@@ -134,6 +139,112 @@ acl_geosite_refcnt_update_bound_contexts (u32 acl_index,
 
   for (i = 0; i < lc_count; i++)
     acl_geosite_refcnt_update_rules (old_rules, new_rules);
+}
+
+static void
+acl_geo_reload_add_invalid_code (geo_reload_stats_t *stats,
+				  const u8 *country_code)
+{
+  geo_reload_invalid_code_t *invalid;
+
+  vec_foreach (invalid, stats->invalid_codes)
+    {
+      if (strncmp ((char *) invalid->country_code,
+		   (char *) country_code, GEO_COUNTRY_CODE_LEN) == 0)
+	{
+	  invalid->rule_count++;
+	  return;
+	}
+    }
+
+  vec_add2 (stats->invalid_codes, invalid, 1);
+  clib_memset (invalid, 0, sizeof (*invalid));
+  clib_memcpy (invalid->country_code, country_code,
+	       GEO_COUNTRY_CODE_LEN);
+  invalid->rule_count = 1;
+}
+
+__clib_export int
+acl_geo_rules_reload (u8 is_geosite, void *db,
+		      geo_reload_lookup_fn_t lookup,
+		      geo_reload_stats_t *stats)
+{
+  acl_main_t *am = &acl_main;
+  acl_list_t *acl;
+
+  if (db == 0 || lookup == 0 || stats == 0)
+    return -1;
+
+  pool_foreach (acl, am->acls)
+    {
+      acl_rule_t *rule;
+      u32 acl_index = acl - am->acls;
+      u8 acl_changed = 0;
+
+      vec_foreach (rule, acl->rules)
+	{
+	  u8 *country_code = is_geosite ?
+	    rule->geosite_country_code : rule->geoip_country_code;
+	  u16 *index = is_geosite ?
+	    &rule->geosite_cc_index : &rule->geoip_cc_index;
+	  u8 *failed = is_geosite ?
+	    &rule->geosite_resolution_failed :
+	    &rule->geoip_resolution_failed;
+	  u16 new_index;
+	  u8 new_failed;
+
+	  if (country_code[0] == 0)
+	    continue;
+
+	  stats->rules_scanned++;
+	  new_index = lookup (db, (char *) country_code);
+	  new_failed = new_index == GEO_CFG;
+
+	  if (new_failed)
+	    acl_geo_reload_add_invalid_code (stats, country_code);
+
+	  if (*index == new_index && *failed == new_failed)
+	    continue;
+
+	  *index = new_index;
+	  *failed = new_failed;
+	  stats->rules_updated++;
+	  acl_changed = 1;
+	}
+
+      if (acl_changed)
+	{
+	  if (am->reclassify_sessions)
+	    policy_notify_acl_change (am, acl_index);
+	  acl_plugin_lookup_context_notify_acl_change (acl_index);
+	}
+
+
+	{
+	  u32 lc_count = 0;
+
+	  if (acl_index < vec_len (am->lc_index_vec_by_acl))
+	    lc_count = vec_len (am->lc_index_vec_by_acl[acl_index]);
+
+	  if (lc_count > 0)
+	    {
+	      vec_foreach (rule, acl->rules)
+		{
+		  if (rule->geosite_cc_index == GEO_CFG ||
+		      acl_rule_geo_resolution_failed (rule))
+		    continue;
+
+		  vec_validate_init_empty (stats->active_geosite_refcnt,
+				   rule->geosite_cc_index, 0);
+		  stats->active_geosite_refcnt[rule->geosite_cc_index] +=
+		    lc_count;
+		  stats->global_geosite_rule_refcnt += lc_count;
+		}
+	    }
+	}
+    }
+
+  return 0;
 }
 
 /* Format vec16. */
@@ -244,12 +355,22 @@ acl_print_acl_x (acl_vector_print_func_t vpr, vlib_main_t * vm,
       out0 = format_acl_action (out0, r->is_permit);
       out0 = format (out0, " src_sw_if_index %u ", r->src_sw_if_index);
 
-      if(r->geosite_cc_index != 0xffff){
-      out0 = format (out0, " geosite %s ", ((__typeof__ (geosite_get_country_code_by_index) *)geosite_country_index_get_code_ptr) (r->geosite_cc_index));
-      }
-      if(r->geoip_cc_index != 0xffff){
-      out0 = format (out0, " geoip %s ", ((__typeof__ (geoip_get_country_code_by_index) *)geoip_country_index_get_code_ptr) (r->geoip_cc_index));
-      }
+      if (r->geosite_country_code[0] != 0)
+	{
+	  out0 = format (out0, " geosite %s",
+			 r->geosite_country_code);
+	  if (r->geosite_resolution_failed)
+	    out0 = format (out0, " (invalid)");
+	  out0 = format (out0, " ");
+	}
+      if (r->geoip_country_code[0] != 0)
+	{
+	  out0 = format (out0, " geoip %s",
+			 r->geoip_country_code);
+	  if (r->geoip_resolution_failed)
+	    out0 = format (out0, " (invalid)");
+	  out0 = format (out0, " ");
+	}
       out0 = format (out0, " smac %02x:%02x:%02x:%02x:%02x:%02x ",
         r->src_mac[0], r->src_mac[1], r->src_mac[2], r->src_mac[3], r->src_mac[4], r->src_mac[5]);
       out0 = format (out0, " dmac %02x:%02x:%02x:%02x:%02x:%02x ",
@@ -578,15 +699,25 @@ acl_add_list (u32 count, vl_api_acl_rule_t rules[],
       r->tcp_flags_mask = rules[i].tcp_flags_mask;
       r->rule_id = rules[i].rule_id;
       r->src_sw_if_index = ntohl(rules[i].src_sw_if_index);
+      clib_memcpy (r->geosite_country_code,
+		   rules[i].geosite_country_code,
+		   sizeof (r->geosite_country_code));
+      clib_memcpy (r->geoip_country_code,
+		   rules[i].geoip_country_code,
+		   sizeof (r->geoip_country_code));
+      r->geosite_country_code[sizeof (r->geosite_country_code) - 1] = 0;
+      r->geoip_country_code[sizeof (r->geoip_country_code) - 1] = 0;
       r->geosite_cc_index = ~0;
       r->geoip_cc_index = ~0;
 
       if(rules[i].geosite_country_code[0] != '\0'){
         r->geosite_cc_index = ((__typeof__ (geosite_get_index_by_country_code) *)geosite_get_index_by_country_code_ptr)((char*)rules[i].geosite_country_code);
+        r->geosite_resolution_failed = r->geosite_cc_index == GEO_CFG;
       }
 
       if(rules[i].geoip_country_code[0] != '\0'){  
         r->geoip_cc_index = ((__typeof__ (geoip_get_index_by_country_code) *)geoip_get_index_by_country_code_ptr)((char*)rules[i].geoip_country_code);
+        r->geoip_resolution_failed = r->geoip_cc_index == GEO_CFG;
       }
 
       r->action_expand_bitmap = rules[i].action_expand_bitmap;
