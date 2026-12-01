@@ -14,6 +14,7 @@
 #include <vnet/arp/arp.h>
 #include <vnet/llc/llc.h>
 #include <vnet/l2/l2_fib.h>
+#include <vnet/l2/l2_input.h>
 #include <vnet/osi/osi.h>
 #include <vnet/udp/udp_local.h>
 #include <vnet/session/session_lookup.h>
@@ -764,9 +765,30 @@ VLIB_REGISTER_NODE (lcp_l2_delivery_node) = {
   },
 };
 
+static_always_inline bool
+lcp_l2_vrrp_needs_punt (vlib_buffer_t *b, vl_api_lcp_trap_type_t trap_type)
+{
+  if (trap_type != LCP_TRAP_VRRP && trap_type != LCP_TRAP_VRRPV6)
+    return false;
+
+  /* The generic L2 CoPP feature runs first when enabled. */
+  if (vnet_buffer2 (b)->trap_id == (trap_type | LCP_TRAP_PROCESSED_FLAG))
+    return false;
+
+  u32 rx = vnet_buffer (b)->sw_if_index[VLIB_RX];
+  const l2_input_config_t *input = vec_elt_at_index (l2input_main.configs, rx);
+  if (!l2_input_is_bridge (input))
+    return false;
+
+  const l2_bridge_domain_t *bd =
+    l2input_bd_config_from_index (&l2input_main, input->bd_index);
+  return bd && bd->bvi_sw_if_index != ~0;
+}
+
 static_always_inline uword
 lcp_l2_producer_inline (vlib_main_t *vm, vlib_node_runtime_t *node,
-			vlib_frame_t *frame, bool is_feature, bool fail_closed)
+			vlib_frame_t *frame, bool is_feature, bool fail_closed,
+			bool vrrp_only)
 {
   u32 *from = vlib_frame_vector_args (frame);
   u32 n_left = frame->n_vectors;
@@ -827,9 +849,12 @@ lcp_l2_producer_inline (vlib_main_t *vm, vlib_node_runtime_t *node,
 		}
 	    }
 
-	  vnet_buffer2 (b)->trap_id = LCP_TRAP_INVALID;
+	  if (!vrrp_only)
+	    vnet_buffer2 (b)->trap_id = LCP_TRAP_INVALID;
 	  if (lcp_packet_parse_for_match (vm, b, context, NULL, false, &view) &&
 	      lcp_match_select (&view, &result) &&
+	      (!vrrp_only ||
+	       lcp_l2_vrrp_needs_punt (b, result.trap_type)) &&
 	      !lcp_l2_dhcp_is_bvi_bound (b, result.trap_type))
 	    {
 	      if (!is_feature && result.trap_type == LCP_TRAP_STP &&
@@ -908,19 +933,25 @@ lcp_l2_producer_inline (vlib_main_t *vm, vlib_node_runtime_t *node,
 VLIB_NODE_FN (lcp_l2_producer_node)
 (vlib_main_t *vm, vlib_node_runtime_t *node, vlib_frame_t *frame)
 {
-  return lcp_l2_producer_inline (vm, node, frame, true, false);
+  return lcp_l2_producer_inline (vm, node, frame, true, false, false);
+}
+
+VLIB_NODE_FN (lcp_l2_vrrp_producer_node)
+(vlib_main_t *vm, vlib_node_runtime_t *node, vlib_frame_t *frame)
+{
+  return lcp_l2_producer_inline (vm, node, frame, true, false, true);
 }
 
 VLIB_NODE_FN (lcp_l2_direct_adapter_node)
 (vlib_main_t *vm, vlib_node_runtime_t *node, vlib_frame_t *frame)
 {
-  return lcp_l2_producer_inline (vm, node, frame, false, false);
+  return lcp_l2_producer_inline (vm, node, frame, false, false, false);
 }
 
 VLIB_NODE_FN (lcp_isis_direct_adapter_node)
 (vlib_main_t *vm, vlib_node_runtime_t *node, vlib_frame_t *frame)
 {
-  return lcp_l2_producer_inline (vm, node, frame, false, true);
+  return lcp_l2_producer_inline (vm, node, frame, false, true, false);
 }
 
 VLIB_REGISTER_NODE (lcp_l2_producer_node) = {
@@ -933,6 +964,18 @@ VLIB_REGISTER_NODE (lcp_l2_producer_node) = {
 #define _(sym, node) [LCP_L2_FEATURE_NEXT_##sym] = node,
     foreach_lcp_l2_feature_next
 #undef _
+  },
+};
+
+VLIB_REGISTER_NODE (lcp_l2_vrrp_producer_node) = {
+  .name = "linux-cp-l2-vrrp-punt",
+  .vector_size = sizeof (u32),
+  .format_trace = format_lcp_producer_trace,
+  .type = VLIB_NODE_TYPE_INTERNAL,
+  .n_next_nodes = LCP_L2_FEATURE_N_NEXT,
+  .next_nodes = {
+    [LCP_L2_FEATURE_NEXT_DROP] = "error-drop",
+    [LCP_L2_FEATURE_NEXT_PUNT] = "linux-cp-l2-delivery",
   },
 };
 
@@ -1219,6 +1262,20 @@ VNET_FEATURE_INIT (lcp_l2_ip4_feature, static) = {
 VNET_FEATURE_INIT (lcp_l2_ip6_feature, static) = {
   .arc_name = "l2-input-ip6",
   .node_name = "linux-cp-l2-punt",
+  .runs_before = VNET_FEATURES ("l2-input-feat-arc-end"),
+};
+
+VNET_FEATURE_INIT (lcp_l2_vrrp_ip4_feature, static) = {
+  .arc_name = "l2-input-ip4",
+  .node_name = "linux-cp-l2-vrrp-punt",
+  .runs_after = VNET_FEATURES ("linux-cp-l2-punt"),
+  .runs_before = VNET_FEATURES ("l2-input-feat-arc-end"),
+};
+
+VNET_FEATURE_INIT (lcp_l2_vrrp_ip6_feature, static) = {
+  .arc_name = "l2-input-ip6",
+  .node_name = "linux-cp-l2-vrrp-punt",
+  .runs_after = VNET_FEATURES ("linux-cp-l2-punt"),
   .runs_before = VNET_FEATURES ("l2-input-feat-arc-end"),
 };
 
