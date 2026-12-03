@@ -99,7 +99,8 @@ VNET_FEATURE_INIT (wg4_output_tun, static) = {
   .node_name = "wg4-output-tun",
   .runs_after = VNET_FEATURES ("gso-ip4", "nat44-ed-in2out-output",
                                "nat44-in2out-output-worker-handoff",
-                               "nat-pre-in2out-output"),
+                               "nat-pre-in2out-output",
+                               "spi-ip4-output-node"),
 };
 
 VNET_FEATURE_INIT (wg6_output_tun, static) = {
