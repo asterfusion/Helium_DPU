@@ -256,6 +256,7 @@ cn10k_pkts_send (vlib_main_t *vm, vlib_node_runtime_t *node, u32 txq,
   if (off_flags & CNXK_PKTIO_TX_OFF_FLAG_SCHED_EN)
     cn10k_sched_lock_wait (vm);
 
+#ifndef VPP_PLATFORM_ET2500
   if (PREDICT_FALSE (fpsq->cached_pkts < tx_pkts))
   {
       fpsq->cached_pkts = (sq->nb_sqb_bufs_adj - *((u64 *) sq->fc))
@@ -274,6 +275,14 @@ cn10k_pkts_send (vlib_main_t *vm, vlib_node_runtime_t *node, u32 txq,
           tx_pkts = fpsq->cached_pkts;
         }
   }
+#else
+  if (PREDICT_FALSE (cn10k_check_fc_nix (sq, &fpsq->cached_pkts, tx_pkts, ptd) != tx_pkts))
+  {
+      n_drop = tx_pkts;
+      tx_pkts = 0;
+      goto free_pkts;
+  }
+#endif
 
   send_hdr0 = (struct nix_send_hdr_s *) &desc0[0];
   send_hdr1 = (struct nix_send_hdr_s *) &desc1[0];
@@ -732,7 +741,9 @@ cn10k_pkts_send (vlib_main_t *vm, vlib_node_runtime_t *node, u32 txq,
       b += 1;
     }
 
+#ifndef VPP_PLATFORM_ET2500
   cnxk_update_sq_cached_pkts (fpsq, tx_pkts);
+#endif
 
   /*
    * TODO: Fix deplete count from different buffer pools
@@ -848,11 +859,9 @@ cn10k_pkts_send_ipsec (vlib_main_t *vm, vlib_node_runtime_t *node, u32 txq,
 		       const u32 desc_sz, const u64 fp_flags,
 		       const u64 off_flags)
 {
-  u32 current_sq0, current_sq1, current_sq2, current_sq3;
   u64 sq_handle0, sq_handle1, sq_handle2, sq_handle3;
   u64 core_lmt_base_addr, lmt_arg, core_lmt_id;
   cn10k_ipsec_outbound_pkt_meta_t *pkt_meta[4];
-  cn10k_ipsec_outbound_pkt_meta_t *meta_hdr;
   u16 n_cpt_fc_drop = 0, n_nix_fc_drop = 0;
   u16 n_left0, n_left1, n_left2, n_left3;
   u16 n_packets, refill_counter = 0;
@@ -861,7 +870,6 @@ cn10k_pkts_send_ipsec (vlib_main_t *vm, vlib_node_runtime_t *node, u32 txq,
   cnxk_pktio_ops_map_t *pktio_ops;
   u32 from[VLIB_FRAME_SIZE];
   u8 cached_bp_index = ~0;
-  u16 sq0, sq1, sq2, sq3;
   struct roc_nix_sq *sq;
   u64 cached_aura = ~0;
   cnxk_pktio_t *pktio;
@@ -870,21 +878,12 @@ cn10k_pkts_send_ipsec (vlib_main_t *vm, vlib_node_runtime_t *node, u32 txq,
   cnxk_fpsq_t *fpsq;
   u64 *lmt_line[4];
   u64 n_dwords[4];
+  u8 nix_fc_ok;
 
   pktio_ops = cnxk_pktio_get_pktio_ops (ptd->pktio_index);
   pktio = &pktio_ops->pktio;
 
   b = ptd->buffers;
-
-  sq_handle0 = 0;
-  sq_handle1 = 0;
-  sq_handle2 = 0;
-  sq_handle3 = 0;
-
-  current_sq0 = ~0;
-  current_sq1 = ~0;
-  current_sq2 = ~0;
-  current_sq3 = ~0;
 
   core_lmt_base_addr = (uintptr_t) pktio->nix.lmt_base;
   ROC_LMT_BASE_ID_GET (core_lmt_base_addr, core_lmt_id);
@@ -906,6 +905,28 @@ cn10k_pkts_send_ipsec (vlib_main_t *vm, vlib_node_runtime_t *node, u32 txq,
   /* Process packets up to CPT queue depth */
   n_packets = n_left0;
 
+#ifdef VPP_PLATFORM_ET2500
+  if (pktio->n_tx_ipsec_queues)
+    {
+      u32 ipsec_qid = vm->thread_index;
+
+      ALWAYS_ASSERT (ipsec_qid < pktio->n_tx_ipsec_queues);
+      fpsq = vec_elt_at_index (pktio->ipsec_fpsqs, ipsec_qid);
+      sq = &pktio->sqs[pktio->n_tx_queues + ipsec_qid];
+    }
+  else
+#endif
+    {
+      fpsq = vec_elt_at_index (pktio->fpsqs, txq);
+      sq = &pktio->sqs[txq];
+    }
+  sq_handle0 = fpsq->sq_id;
+  sq_handle1 = fpsq->sq_id;
+  sq_handle2 = fpsq->sq_id;
+  sq_handle3 = fpsq->sq_id;
+  nix_fc_ok =
+    cn10k_check_fc_nix (sq, &fpsq->cached_pkts, n_packets, ptd) == n_packets;
+
   n_left0 = 0;
   n_left1 = 0;
   n_left2 = 0;
@@ -913,58 +934,14 @@ cn10k_pkts_send_ipsec (vlib_main_t *vm, vlib_node_runtime_t *node, u32 txq,
 
   while (n_packets > 3)
     {
-      meta_hdr = (cn10k_ipsec_outbound_pkt_meta_t *)
-	CNXK_PKTIO_EXT_HDR_FROM_VLIB_BUFFER (b[0]);
-      sq0 = meta_hdr->core_id;
-      meta_hdr = (cn10k_ipsec_outbound_pkt_meta_t *)
-	CNXK_PKTIO_EXT_HDR_FROM_VLIB_BUFFER (b[1]);
-      sq1 = meta_hdr->core_id;
-      meta_hdr = (cn10k_ipsec_outbound_pkt_meta_t *)
-	CNXK_PKTIO_EXT_HDR_FROM_VLIB_BUFFER (b[2]);
-      sq2 = meta_hdr->core_id;
-      meta_hdr = (cn10k_ipsec_outbound_pkt_meta_t *)
-	CNXK_PKTIO_EXT_HDR_FROM_VLIB_BUFFER (b[3]);
-      sq3 = meta_hdr->core_id;
+      n_left0 = nix_fc_ok;
+      n_left1 = nix_fc_ok;
+      n_left2 = nix_fc_ok;
+      n_left3 = nix_fc_ok;
 
       quad_bit = 0;
       count = 0;
 
-      if (current_sq0 != sq0)
-	{
-	  fpsq = vec_elt_at_index (pktio->fpsqs, sq0);
-	  sq = &pktio->sqs[sq0];
-	  sq_handle0 = fpsq->sq_id;
-	  n_left0 =
-	    cn10k_check_fc_nix (sq, &fpsq->cached_pkts, n_packets >> 2, ptd);
-	  current_sq0 = sq0;
-	}
-      if (current_sq1 != sq1)
-	{
-	  fpsq = vec_elt_at_index (pktio->fpsqs, sq1);
-	  sq = &pktio->sqs[sq1];
-	  sq_handle1 = fpsq->sq_id;
-	  n_left1 =
-	    cn10k_check_fc_nix (sq, &fpsq->cached_pkts, n_packets >> 2, ptd);
-	  current_sq1 = sq1;
-	}
-      if (current_sq2 != sq2)
-	{
-	  fpsq = vec_elt_at_index (pktio->fpsqs, sq2);
-	  sq = &pktio->sqs[sq2];
-	  sq_handle2 = fpsq->sq_id;
-	  n_left2 =
-	    cn10k_check_fc_nix (sq, &fpsq->cached_pkts, n_packets >> 2, ptd);
-	  current_sq2 = sq2;
-	}
-      if (current_sq3 != sq3)
-	{
-	  fpsq = vec_elt_at_index (pktio->fpsqs, sq3);
-	  sq = &pktio->sqs[sq3];
-	  sq_handle3 = fpsq->sq_id;
-	  n_left3 =
-	    cn10k_check_fc_nix (sq, &fpsq->cached_pkts, n_packets >> 2, ptd);
-	  current_sq3 = sq3;
-	}
       quad_bit |= !(!n_left0) << 0;
       quad_bit |= !(!n_left1) << 1;
       quad_bit |= !(!n_left2) << 2;
@@ -1083,25 +1060,11 @@ cn10k_pkts_send_ipsec (vlib_main_t *vm, vlib_node_runtime_t *node, u32 txq,
       n_packets -= 4;
     }
 
-  current_sq0 = ~0;
-  sq_handle0 = 0;
   n_left0 = 0;
 
   while (n_packets)
     {
-      meta_hdr = (cn10k_ipsec_outbound_pkt_meta_t *)
-	CNXK_PKTIO_EXT_HDR_FROM_VLIB_BUFFER (b[0]);
-      sq0 = meta_hdr->core_id;
-
-      if (current_sq0 != sq0)
-	{
-	  fpsq = vec_elt_at_index (pktio->fpsqs, sq0);
-	  sq = &pktio->sqs[sq0];
-	  sq_handle0 = fpsq->sq_id;
-	  n_left0 =
-	    cn10k_check_fc_nix (sq, &fpsq->cached_pkts, n_packets, ptd);
-	  current_sq0 = sq0;
-	}
+      n_left0 = nix_fc_ok;
       if (!n_left0)
 	{
 	  failed_buff[n_nix_fc_drop] = vlib_get_buffer_index (vm, b[0]);
@@ -1135,11 +1098,7 @@ cn10k_pkts_send_ipsec (vlib_main_t *vm, vlib_node_runtime_t *node, u32 txq,
   cnxk_pktpool_deplete_single_aura (vm, node, cached_bp_index, ptd,
 				    -(CNXK_POOL_MAX_REFILL_DEPLTE_COUNT * 2));
 
-  /*
-   * Free packets which failed in nix_fc_check.
-   * These packet indices are stored in failed_buff,
-   * as they may not be contiguous when received.
-   */
+  /* Free packets which failed NIX flow control. */
   if (PREDICT_FALSE (n_nix_fc_drop))
     vlib_buffer_free (vm, failed_buff, n_nix_fc_drop);
 

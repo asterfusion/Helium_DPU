@@ -160,7 +160,7 @@ onp_pktio_set_default_config (onp_config_main_t *conf,
 #ifndef VPP_PLATFORM_ET2500
   tmp.n_tx_ipsec_q = num_worker_cores + 1;
 #else
-  tmp.n_tx_ipsec_q = 0;
+  tmp.n_tx_ipsec_q = num_worker_cores + 1;
 #endif
 
   /* If parameters is less than min_val. override with default values */
@@ -387,6 +387,9 @@ onp_pktio_early_setup (vlib_main_t *vm, onp_main_t *om,
   i32 drv_pktio_index = -1;
   onp_pktio_t *pktio;
   int rv;
+#ifdef VPP_PLATFORM_ET2500
+  vlib_thread_main_t *tm = vlib_get_thread_main ();
+#endif
 
   ASSERT (pconf->pktio_pci_addr.as_u32 != ONP_DEV_PCI_ADDR_ANY);
 
@@ -426,6 +429,13 @@ onp_pktio_early_setup (vlib_main_t *vm, onp_main_t *om,
 	  eth_config.n_tx_ipsec_queues = 0;
 	  pconf->n_tx_ipsec_q = 0;
 	}
+
+#ifdef VPP_PLATFORM_ET2500
+      if (pconf->n_tx_ipsec_q && pconf->n_tx_ipsec_q < tm->n_vlib_mains)
+	return clib_error_create (
+	  "num-tx-ipsec-queues %u is smaller than VPP runtime thread count %u",
+	  pconf->n_tx_ipsec_q, tm->n_vlib_mains);
+#endif
 
       if (cnxk_drv_pktio_config (vm, drv_pktio_index, &eth_config))
 	return clib_error_create ("cnxk_drv_pktio_config failed");
@@ -482,6 +492,9 @@ onp_pktio_setup (vlib_main_t *vm, onp_main_t *om, onp_pktio_config_t *pconf,
   ethernet_main_t *em;
   onp_pktio_t *pktio;
   u32 buffer_size;
+#ifdef VPP_PLATFORM_ET2500
+  u32 txq;
+#endif
   int rv;
 
   ASSERT (pconf->pktio_pci_addr.as_u32 != ONP_DEV_PCI_ADDR_ANY);
@@ -599,6 +612,11 @@ onp_pktio_setup (vlib_main_t *vm, onp_main_t *om, onp_pktio_config_t *pconf,
   vec_validate_init_empty_aligned (pktio->onp_pktio_txqs, pktio->n_tx_q - 1,
 				   onp_pktio_txq_config,
 				   CLIB_CACHE_LINE_BYTES);
+
+#ifdef VPP_PLATFORM_ET2500
+  vec_foreach_index (txq, pktio->onp_pktio_txqs)
+    clib_spinlock_init (&pktio->onp_pktio_txqs[txq].lock);
+#endif
 
   pktio->init_done_magic_num = ONP_INIT_MAGIC_NUM;
 

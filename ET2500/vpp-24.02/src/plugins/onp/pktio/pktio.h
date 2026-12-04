@@ -174,6 +174,9 @@ typedef struct
   u32 vnet_hw_txq_index;
   cnxk_drv_pktio_txq_send_func_t pktio_send_func;
   cnxk_drv_pktio_txq_send_func_t pktio_send_func_order;
+#ifdef VPP_PLATFORM_ET2500
+  clib_spinlock_t lock;
+#endif
 } onp_pktio_txq_t;
 
 /* clang-format off */

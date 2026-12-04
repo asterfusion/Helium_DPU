@@ -104,12 +104,14 @@ onp_esp_encrypt_tun_add_trace (vlib_main_t *vm, vlib_node_runtime_t *node,
 {
 #if 1
   onp_esp_encrypt_trace_t *tr;
+  ipsec_sa_outb_rt_t *ort;
   ipsec_sa_t *sa;
   u32 sa_index;
 
   tr = vlib_add_trace (vm, node, b, sizeof (*tr));
   sa_index = vnet_buffer (b)->ipsec.sad_index;
   sa = ipsec_sa_get (sa_index);
+  ort = ipsec_sa_get_outb_rt (sa);
   tr->next_index = next_index;
   tr->sa_index = sa_index;
   tr->spi = sa->spi;
@@ -118,7 +120,7 @@ onp_esp_encrypt_tun_add_trace (vlib_main_t *vm, vlib_node_runtime_t *node,
   tr->udp_encap = ipsec_sa_is_set_UDP_ENCAP (sa);
   tr->crypto_alg = sa->crypto_alg;
   tr->integ_alg = sa->integ_alg;
-  tr->owner_thread = sa->thread_index;
+  tr->owner_thread = ort->thread_index;
 
   clib_memcpy_fast (&tr->buf, b, sizeof b[0] - sizeof b->pre_data);
   clib_memcpy_fast (tr->buf.pre_data, b->data, sizeof tr->buf.pre_data);
