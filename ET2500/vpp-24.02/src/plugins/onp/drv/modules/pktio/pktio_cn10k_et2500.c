@@ -143,6 +143,7 @@ cn10k_pktio_config (vlib_main_t *vm, cnxk_pktio_t *dev,
   dev->n_rx_queues = config->n_rx_queues;
   dev->n_tx_queues = config->n_tx_queues;
   dev->n_tx_ipsec_queues = config->n_tx_ipsec_queues;
+  nix->nb_tx_ipsec_queues = config->n_tx_ipsec_queues;
 
   /* Get channel base from kernel */
   dev->npc.channel = roc_nix_get_base_chan (nix);

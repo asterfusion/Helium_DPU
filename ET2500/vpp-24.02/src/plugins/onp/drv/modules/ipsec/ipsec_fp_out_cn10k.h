@@ -768,10 +768,10 @@ cn10k_ipsec_outbound_sort (vlib_main_t *vm, vlib_node_runtime_t *node,
   u16 thread0_next = ptd->next1[0];
   u32 n_left = f->n_vectors;
   u16 *next = ptd->next2;
-  ipsec_sa_t *sa0 = NULL;
-  ipsec_sa_t *sa1 = NULL;
-  ipsec_sa_t *sa2 = NULL;
-  ipsec_sa_t *sa3 = NULL;
+  ipsec_sa_outb_rt_t *ort0 = NULL;
+  ipsec_sa_outb_rt_t *ort1 = NULL;
+  ipsec_sa_outb_rt_t *ort2 = NULL;
+  ipsec_sa_outb_rt_t *ort3 = NULL;
   u32 bi0, bi1, bi2, bi3;
 
   while (n_left > 11)
@@ -793,22 +793,22 @@ cn10k_ipsec_outbound_sort (vlib_main_t *vm, vlib_node_runtime_t *node,
 
       if (sa0_index != current_sa0_index)
 	{
-	  sa0 = ipsec_sa_get (sa0_index);
+	  ort0 = ipsec_sa_get_outb_rt_by_index (sa0_index);
 	  current_sa0_index = sa0_index;
 	}
       if (sa1_index != current_sa1_index)
 	{
-	  sa1 = ipsec_sa_get (sa1_index);
+	  ort1 = ipsec_sa_get_outb_rt_by_index (sa1_index);
 	  current_sa1_index = sa1_index;
 	}
       if (sa2_index != current_sa2_index)
 	{
-	  sa2 = ipsec_sa_get (sa2_index);
+	  ort2 = ipsec_sa_get_outb_rt_by_index (sa2_index);
 	  current_sa2_index = sa2_index;
 	}
       if (sa3_index != current_sa3_index)
 	{
-	  sa3 = ipsec_sa_get (sa3_index);
+	  ort3 = ipsec_sa_get_outb_rt_by_index (sa3_index);
 	  current_sa3_index = sa3_index;
 	}
 
@@ -826,32 +826,32 @@ cn10k_ipsec_outbound_sort (vlib_main_t *vm, vlib_node_runtime_t *node,
        * for this thread. Use atomic operation as this could happen
        * simultaneously on another thread
        */
-      if (PREDICT_FALSE (sa0->thread_index == 0xFFFF))
-	clib_atomic_cmp_and_swap (&sa0->thread_index, ~0,
+      if (PREDICT_FALSE (ort0->thread_index == 0xFFFF))
+	clib_atomic_cmp_and_swap (&ort0->thread_index, ~0,
 				  ipsec_sa_assign_thread (vm->thread_index));
-      if (PREDICT_FALSE (sa1->thread_index == 0xFFFF))
-	clib_atomic_cmp_and_swap (&sa1->thread_index, ~0,
+      if (PREDICT_FALSE (ort1->thread_index == 0xFFFF))
+	clib_atomic_cmp_and_swap (&ort1->thread_index, ~0,
 				  ipsec_sa_assign_thread (vm->thread_index));
-      if (PREDICT_FALSE (sa2->thread_index == 0xFFFF))
-	clib_atomic_cmp_and_swap (&sa2->thread_index, ~0,
+      if (PREDICT_FALSE (ort2->thread_index == 0xFFFF))
+	clib_atomic_cmp_and_swap (&ort2->thread_index, ~0,
 				  ipsec_sa_assign_thread (vm->thread_index));
-      if (PREDICT_FALSE (sa3->thread_index == 0xFFFF))
-	clib_atomic_cmp_and_swap (&sa3->thread_index, ~0,
+      if (PREDICT_FALSE (ort3->thread_index == 0xFFFF))
+	clib_atomic_cmp_and_swap (&ort3->thread_index, ~0,
 				  ipsec_sa_assign_thread (vm->thread_index));
 
       /*
        * It is possible that other cores have already claimed these SAs.
        * Send all the packets to their respective core-handoff nodes.
        */
-      vnet_buffer (b[0])->ipsec.thread_index = sa0->thread_index;
-      vnet_buffer (b[1])->ipsec.thread_index = sa1->thread_index;
-      vnet_buffer (b[2])->ipsec.thread_index = sa2->thread_index;
-      vnet_buffer (b[3])->ipsec.thread_index = sa3->thread_index;
+      vnet_buffer (b[0])->ipsec.thread_index = ort0->thread_index;
+      vnet_buffer (b[1])->ipsec.thread_index = ort1->thread_index;
+      vnet_buffer (b[2])->ipsec.thread_index = ort2->thread_index;
+      vnet_buffer (b[3])->ipsec.thread_index = ort3->thread_index;
 
-      next[0] = thread0_next + sa0->thread_index;
-      next[1] = thread0_next + sa1->thread_index;
-      next[2] = thread0_next + sa2->thread_index;
-      next[3] = thread0_next + sa3->thread_index;
+      next[0] = thread0_next + ort0->thread_index;
+      next[1] = thread0_next + ort1->thread_index;
+      next[2] = thread0_next + ort2->thread_index;
+      next[3] = thread0_next + ort3->thread_index;
 
       indices[0] = bi0;
       indices[1] = bi1;
@@ -873,7 +873,7 @@ cn10k_ipsec_outbound_sort (vlib_main_t *vm, vlib_node_runtime_t *node,
 
       if (sa0_index != current_sa0_index)
 	{
-	  sa0 = ipsec_sa_get (sa0_index);
+	  ort0 = ipsec_sa_get_outb_rt_by_index (sa0_index);
 	  current_sa0_index = sa0_index;
 	}
 
@@ -881,19 +881,19 @@ cn10k_ipsec_outbound_sort (vlib_main_t *vm, vlib_node_runtime_t *node,
       if (CLIB_DEBUG > 0)
 	vlib_buffer_validate (vm, b[0]);
 
-      if (PREDICT_FALSE (0XFFFF == sa0->thread_index))
+      if (PREDICT_FALSE (0XFFFF == ort0->thread_index))
 	{
 	  /*
 	   * If this is the first packet to use this SA, claim the SA
 	   * for this thread. Use atomic operation as this could happen
 	   * simultaneously on another thread
 	   */
-	  clib_atomic_cmp_and_swap (&sa0->thread_index, ~0,
+	  clib_atomic_cmp_and_swap (&ort0->thread_index, ~0,
 				    ipsec_sa_assign_thread (vm->thread_index));
 	}
 
-      vnet_buffer (b[0])->ipsec.thread_index = sa0->thread_index;
-      next[0] = thread0_next + sa0->thread_index;
+      vnet_buffer (b[0])->ipsec.thread_index = ort0->thread_index;
+      next[0] = thread0_next + ort0->thread_index;
 
       indices[0] = bi0;
 

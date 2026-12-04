@@ -55,6 +55,47 @@ ipv6_get_key (ip6_header_t * ip)
   return hash_key;
 }
 
+typedef struct
+{
+  u8 ver_type;
+  u8 code;
+  u16 session_id;
+  u16 length;
+  u16 ppp_proto;
+} handoff_pppoe_header_t;
+
+#define PPP_PROTOCOL_IP4 0x0021
+#define PPP_PROTOCOL_IP6 0x0057
+
+static inline u64
+pppoe_get_key (handoff_pppoe_header_t * pppoe, u64 fallback)
+{
+  if (pppoe->ppp_proto == clib_host_to_net_u16 (PPP_PROTOCOL_IP4))
+    return ipv4_get_key ((ip4_header_t *) (pppoe + 1));
+  if (pppoe->ppp_proto == clib_host_to_net_u16 (PPP_PROTOCOL_IP6))
+    return ipv6_get_key ((ip6_header_t *) (pppoe + 1));
+  return fallback;
+}
+
+static inline u64
+pppoe_get_sym_key (handoff_pppoe_header_t * pppoe, u64 fallback)
+{
+  if (pppoe->ppp_proto == clib_host_to_net_u16 (PPP_PROTOCOL_IP4))
+    {
+      ip4_header_t *ip = (ip4_header_t *) (pppoe + 1);
+      return (u64) (ip->src_address.as_u32 ^ ip->dst_address.as_u32 ^
+		    ip->protocol);
+    }
+  if (pppoe->ppp_proto == clib_host_to_net_u16 (PPP_PROTOCOL_IP6))
+    {
+      ip6_header_t *ip = (ip6_header_t *) (pppoe + 1);
+      return (u64) (ip->src_address.as_u64[0] ^ ip->src_address.as_u64[1] ^
+		    ip->dst_address.as_u64[0] ^ ip->dst_address.as_u64[1] ^
+		    ip->protocol);
+    }
+  return fallback;
+}
+
 #define MPLS_BOTTOM_OF_STACK_BIT_MASK   0x00000100U
 #define MPLS_LABEL_MASK                 0xFFFFF000U
 
@@ -153,6 +194,10 @@ eth_get_sym_key (ethernet_header_t * h0)
     {
       hash_key = mpls_get_key ((mpls_unicast_header_t *) (h0 + 1));
     }
+  else if (h0->type == clib_host_to_net_u16 (ETHERNET_TYPE_PPPOE_SESSION))
+    {
+      hash_key = pppoe_get_sym_key ((handoff_pppoe_header_t *) (h0 + 1), 0);
+    }
   else
     if (PREDICT_FALSE
 	((h0->type == clib_host_to_net_u16 (ETHERNET_TYPE_VLAN))
@@ -160,8 +205,10 @@ eth_get_sym_key (ethernet_header_t * h0)
     {
       ethernet_vlan_header_t *outer = (ethernet_vlan_header_t *) (h0 + 1);
 
-      outer = (outer->type == clib_host_to_net_u16 (ETHERNET_TYPE_VLAN)) ?
-	outer + 1 : outer;
+      outer = ((outer->type == clib_host_to_net_u16 (ETHERNET_TYPE_VLAN)) ||
+	       (outer->type == clib_host_to_net_u16 (ETHERNET_TYPE_DOT1AD))) ?
+		outer + 1 :
+		outer;
       if (PREDICT_TRUE (outer->type) ==
 	  clib_host_to_net_u16 (ETHERNET_TYPE_IP4))
 	{
@@ -181,6 +228,12 @@ eth_get_sym_key (ethernet_header_t * h0)
       else if (outer->type == clib_host_to_net_u16 (ETHERNET_TYPE_MPLS))
 	{
 	  hash_key = mpls_get_key ((mpls_unicast_header_t *) (outer + 1));
+	}
+      else if (outer->type ==
+	       clib_host_to_net_u16 (ETHERNET_TYPE_PPPOE_SESSION))
+	{
+	  hash_key = pppoe_get_sym_key ((handoff_pppoe_header_t *) (outer + 1),
+					outer->type);
 	}
       else
 	{
@@ -212,13 +265,19 @@ eth_get_key (ethernet_header_t * h0)
     {
       hash_key = mpls_get_key ((mpls_unicast_header_t *) (h0 + 1));
     }
+  else if (h0->type == clib_host_to_net_u16 (ETHERNET_TYPE_PPPOE_SESSION))
+    {
+      hash_key = pppoe_get_key ((handoff_pppoe_header_t *) (h0 + 1), 0);
+    }
   else if ((h0->type == clib_host_to_net_u16 (ETHERNET_TYPE_VLAN)) ||
 	   (h0->type == clib_host_to_net_u16 (ETHERNET_TYPE_DOT1AD)))
     {
       ethernet_vlan_header_t *outer = (ethernet_vlan_header_t *) (h0 + 1);
 
-      outer = (outer->type == clib_host_to_net_u16 (ETHERNET_TYPE_VLAN)) ?
-	outer + 1 : outer;
+      outer = ((outer->type == clib_host_to_net_u16 (ETHERNET_TYPE_VLAN)) ||
+	       (outer->type == clib_host_to_net_u16 (ETHERNET_TYPE_DOT1AD))) ?
+		outer + 1 :
+		outer;
       if (PREDICT_TRUE (outer->type) ==
 	  clib_host_to_net_u16 (ETHERNET_TYPE_IP4))
 	{
@@ -231,6 +290,12 @@ eth_get_key (ethernet_header_t * h0)
       else if (outer->type == clib_host_to_net_u16 (ETHERNET_TYPE_MPLS))
 	{
 	  hash_key = mpls_get_key ((mpls_unicast_header_t *) (outer + 1));
+	}
+      else if (outer->type ==
+	       clib_host_to_net_u16 (ETHERNET_TYPE_PPPOE_SESSION))
+	{
+	  hash_key = pppoe_get_key ((handoff_pppoe_header_t *) (outer + 1),
+				    outer->type);
 	}
       else
 	{
@@ -289,7 +354,7 @@ handoff_eth_func (void **p, u32 *hash, u32 n_packets)
 
 VNET_REGISTER_HASH_FUNCTION (handoff_eth, static) = {
   .name = "handoff-eth",
-  .description = "Ethernet/IPv4/IPv6/MPLS headers",
+  .description = "Ethernet/IPv4/IPv6/MPLS/PPPoE headers",
   .priority = 2,
   .function[VNET_HASH_FN_TYPE_ETHERNET] = handoff_eth_func,
 };
@@ -338,7 +403,7 @@ handoff_eth_sym_func (void **p, u32 *hash, u32 n_packets)
 
 VNET_REGISTER_HASH_FUNCTION (handoff_eth_sym, static) = {
   .name = "handoff-eth-sym",
-  .description = "Ethernet/IPv4/IPv6/MPLS headers Symmetric",
+  .description = "Ethernet/IPv4/IPv6/MPLS/PPPoE headers Symmetric",
   .priority = 1,
   .function[VNET_HASH_FN_TYPE_ETHERNET] = handoff_eth_sym_func,
 };

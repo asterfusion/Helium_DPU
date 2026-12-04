@@ -482,37 +482,54 @@ vl_api_onp_interface_stats_t_handler(vl_api_onp_interface_stats_t* mp) {
 
 static void
 vl_api_onp_pktio_port_set_scheduler_t_handler(vl_api_onp_pktio_port_set_scheduler_t* mp) {
-    int rv;
+    int rv = 0;
     vlib_main_t* vm = vlib_get_main();
     onp_main_t *om = onp_get_main ();
+    vnet_main_t *vnm = vnet_get_main();
+    vnet_hw_interface_t *hw;
 
-    u32 hw_if_index = ~0;
-    u32 scheduler_profile_id = ONP_PKTIO_SCHEDULER_PROFILE_NONE;
+    u32 hw_if_index;
+    u32 scheduler_profile_id = ntohl(mp->profile_id);
 
-    hw_if_index = ntohl(mp->sw_if_index);
-    scheduler_profile_id = ntohl(mp->profile_id);
+    hw = vnet_get_sup_hw_interface_api_visible_or_null(
+      vnm, ntohl(mp->sw_if_index));
+    if (hw == NULL)
+    {
+        rv = VNET_API_ERROR_INVALID_SW_IF_INDEX;
+        goto reply;
+    }
+    hw_if_index = hw->hw_if_index;
 
     rv = onp_pktio_root_node_scheduler_shaping_update(vm, om, hw_if_index, scheduler_profile_id, true);
 
+reply:
     ONP_REPLY_MACRO (VL_API_ONP_PKTIO_PORT_SET_SCHEDULER_REPLY, onp_pktio_port_set_scheduler, );
 }
 
 static void
 vl_api_onp_pktio_port_queue_set_scheduler_t_handler(vl_api_onp_pktio_port_queue_set_scheduler_t* mp) {
-    int rv;
+    int rv = 0;
     vlib_main_t* vm = vlib_get_main();
     onp_main_t *om = onp_get_main ();
+    vnet_main_t *vnm = vnet_get_main();
+    vnet_hw_interface_t *hw;
 
-    u32 hw_if_index = ~0;
-    u32 scheduler_profile_id = ONP_PKTIO_SCHEDULER_PROFILE_NONE;
-    u32 queue_id = 0;
+    u32 hw_if_index;
+    u32 scheduler_profile_id = ntohl(mp->profile_id);
+    u32 queue_id = ntohl(mp->queue_id);
 
-    hw_if_index = ntohl(mp->sw_if_index);
-    scheduler_profile_id = ntohl(mp->profile_id);
-    queue_id = ntohl(mp->queue_id);
+    hw = vnet_get_sup_hw_interface_api_visible_or_null(
+      vnm, ntohl(mp->sw_if_index));
+    if (hw == NULL)
+    {
+        rv = VNET_API_ERROR_INVALID_SW_IF_INDEX;
+        goto reply;
+    }
+    hw_if_index = hw->hw_if_index;
 
     rv = onp_pktio_mdq_node_scheduler_update(vm, om, hw_if_index, queue_id, scheduler_profile_id);
 
+reply:
     ONP_REPLY_MACRO (VL_API_ONP_PKTIO_PORT_QUEUE_SET_SCHEDULER_REPLY, onp_pktio_port_queue_set_scheduler, );
 }
 

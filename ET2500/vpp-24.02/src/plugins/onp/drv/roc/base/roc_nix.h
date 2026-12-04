@@ -462,6 +462,7 @@ struct roc_nix {
 	uint16_t sqb_slack;
 	uint16_t outb_nb_crypto_qs;
 	uint32_t outb_nb_desc;
+	uint32_t nb_tx_ipsec_queues;
 	uint32_t ipsec_in_min_spi;
 	uint32_t ipsec_in_max_spi;
 	uint32_t ipsec_out_max_sa;
