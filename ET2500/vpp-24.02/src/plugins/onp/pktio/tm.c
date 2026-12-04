@@ -10,7 +10,14 @@
 #define ONP_PKTIO_TM_USER_TREE_L2_NODE_ID(queue_num)          (queue_num + 1);
 #define ONP_PKTIO_TM_USER_TREE_L3_NODE_ID(queue_num)          (queue_num + 2);
 #define ONP_PKTIO_TM_USER_TREE_L4_NODE_ID(queue_num)          (queue_num + 3);
-#define ONP_PKTIO_TM_USER_TREE_MDQ_NODE_ID(queue_num, qid)   (queue_num + 4 + qid);
+
+static u32
+onp_pktio_tm_user_tree_mdq_node_id(struct roc_nix *nix, u32 queue_num, u32 qid)
+{
+    u32 nonleaf_count = nix_tm_have_tl1_access(roc_nix_to_nix_priv(nix)) ? 4 : 3;
+
+    return queue_num + nonleaf_count + qid;
+}
 
 static int
 onp_pktio_shaping_profile_add(struct roc_nix *nix, onp_pktio_scheduler_shaping_profile_t *profile)
@@ -175,7 +182,8 @@ onp_pktio_root_node_scheduler_shaping_update(vlib_main_t *vm, onp_main_t *om, u3
     pktio = &ops_map->pktio;
     nix = &pktio->nix;
 
-    root_node_id = ONP_PKTIO_TM_USER_TREE_ROOT_NODE_ID(pktio->n_tx_queues);
+    root_node_id = ONP_PKTIO_TM_USER_TREE_ROOT_NODE_ID(
+      pktio->n_tx_queues + pktio->n_tx_ipsec_queues);
 
     tm_node = (struct nix_tm_node *)roc_nix_tm_node_get(nix, root_node_id); //Must be converted to nix_tm_node
 
@@ -252,7 +260,7 @@ int onp_pktio_mdq_node_scheduler_update(vlib_main_t *vm, onp_main_t *om, u32 sw_
     u32 new_shaping_profile_id;
     u32 old_shaping_profile_id;
 
-    struct nix_tm_node **tm_node_list = NULL;;
+    struct nix_tm_node **tm_node_list = NULL;
     uint32_t *tm_node_priority = NULL;
     uint8_t *tm_node_sq = NULL;
     uint32_t current_sq_priority = 0;
@@ -260,7 +268,7 @@ int onp_pktio_mdq_node_scheduler_update(vlib_main_t *vm, onp_main_t *om, u32 sw_
     uint64_t txq_mode_bitmap = 0;
     uint32_t dwrr_priority = UINT32_MAX, dwrr_num = 0;
 
-    CLIB_UNUSED(uint32_t) new_weight;
+    u32 new_weight;
 	uint8_t priorities[NIX_TM_TLX_SP_PRIO_MAX];
 
     if (pool_is_free_index(om->scheduler_profile_pool, scheduler_profile_id) && scheduler_profile_id != ONP_PKTIO_SCHEDULER_PROFILE_NONE)
@@ -278,6 +286,13 @@ int onp_pktio_mdq_node_scheduler_update(vlib_main_t *vm, onp_main_t *om, u32 sw_
     pktio = &ops_map->pktio;
     nix = &pktio->nix;
 
+    if (qid >= pktio->n_tx_queues)
+    {
+        onp_pktio_warn("queue %u is not a normal TX queue; normal queue count is %u",
+                       qid, pktio->n_tx_queues);
+        return -EINVAL;
+    }
+
     /*
      * In nix scheduler prio following rules need to be followed:
      * 1. Priority must start from 0
@@ -285,9 +300,10 @@ int onp_pktio_mdq_node_scheduler_update(vlib_main_t *vm, onp_main_t *om, u32 sw_
      * 3. The priority must be continuous and there should be no loopholes
      * 4. The lower the priority value, the higher the priority
      *
-     * if default node mode is SP, and the priority is consistent with qid.
-     * if default node mode is DWRR, and the priority is 0.
-     * if qid is greater than NIX_TM_TLX_SP_PRIO-MAX, Now not support.
+     * SP priorities are assigned from the highest qid to the lowest qid.
+     * All DWRR queues share one priority.
+     * Configurations requiring more than NIX_TM_TLX_SP_PRIO_MAX priority
+     * levels are not supported.
      *
      * now default node mode is DWRR
      *
@@ -303,8 +319,17 @@ int onp_pktio_mdq_node_scheduler_update(vlib_main_t *vm, onp_main_t *om, u32 sw_
     //get current all mdq node priority
     vec_foreach_index(i, tm_node_list)
     {
-        mdq_node_id = ONP_PKTIO_TM_USER_TREE_MDQ_NODE_ID(pktio->n_tx_queues, i);
+        mdq_node_id = onp_pktio_tm_user_tree_mdq_node_id(
+          nix, pktio->n_tx_queues + pktio->n_tx_ipsec_queues, i);
         tm_node_list[i] = (struct nix_tm_node *)roc_nix_tm_node_get(nix, mdq_node_id);
+        if (tm_node_list[i] == NULL)
+        {
+            onp_pktio_warn("invalid roc nix tm node id %u", mdq_node_id);
+            vec_free(tm_node_list);
+            vec_free(tm_node_priority);
+            vec_free(tm_node_sq);
+            return -EINVAL;
+        }
         tm_node_sq[i] = (txq_mode_bitmap & (1ULL << i)) ? 1 : 0;
     }
 
@@ -345,22 +370,19 @@ int onp_pktio_mdq_node_scheduler_update(vlib_main_t *vm, onp_main_t *om, u32 sw_
     {
         if (tm_node_sq[i] > 0)
         {
-            tm_node_priority[i] = current_sq_priority;
+            tm_node_priority[i] = current_sq_priority++;
         }
         else
         {
             if (dwrr_priority == UINT32_MAX)
-            {
-                dwrr_priority = current_sq_priority;
-            }
+                dwrr_priority = current_sq_priority++;
             tm_node_priority[i] = dwrr_priority;
         }
-        current_sq_priority++;
     }
 
     /* validate new all node prio */
     //Check sq prioroty max
-    if (current_sq_priority >= NIX_TM_TLX_SP_PRIO_MAX)
+    if (current_sq_priority > NIX_TM_TLX_SP_PRIO_MAX)
     {
         vec_free(tm_node_list);
         vec_free(tm_node_priority);
@@ -517,7 +539,15 @@ int onp_pktio_mdq_node_scheduler_update(vlib_main_t *vm, onp_main_t *om, u32 sw_
         }
     }
     //Flush all smq queue
-    roc_nix_smq_flush(nix);
+    rv = roc_nix_smq_flush(nix);
+    if (rv)
+    {
+        vec_free(tm_node_list);
+        vec_free(tm_node_priority);
+        vec_free(tm_node_sq);
+        onp_pktio_warn("roc_nix_smq_flush sw_if_index %u failed", sw_if_index);
+        return rv;
+    }
 
     vec_free(tm_node_list);
     vec_free(tm_node_priority);

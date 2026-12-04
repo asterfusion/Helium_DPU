@@ -1437,6 +1437,19 @@ cnxk_drv_pktio_flow_dump (vlib_main_t *vm, u32 pktio_index)
   return ops_map->fops.pktio_flow_dump (vm, &ops_map->pktio);
 }
 
+i32
+cnxk_drv_pktio_queues_ctx_dump (vlib_main_t *vm, u16 pktio_idx, FILE *file)
+{
+  cnxk_pktio_ops_map_t *ops_map;
+
+  (void) vm;
+  if (file == NULL)
+    return -EINVAL;
+
+  ops_map = cnxk_pktio_get_pktio_ops (pktio_idx);
+  return roc_nix_queues_ctx_dump (&ops_map->pktio.nix, file);
+}
+
 u32
 cnxk_drv_pktio_get_lmac_speed(enum LMAC_TYPE lmac_type)
 {

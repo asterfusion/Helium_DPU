@@ -488,8 +488,18 @@ VNET_DEVICE_CLASS_TX_FN (onp_pktio_device_class) (vlib_main_t *vm,
   if (PREDICT_FALSE (node->flags & VLIB_NODE_FLAG_TRACE))
     onp_pktio_tx_pkts_trace (vm, node, frame, ptd->buffers, n_left, queue);
 
-   n_sent = od->onp_pktio_txqs[queue].pktio_send_func (vm, node, queue,
-						       n_left, ptd);
+#ifdef VPP_PLATFORM_ET2500
+  if (is_queue_shared)
+    clib_spinlock_lock (&od->onp_pktio_txqs[queue].lock);
+#endif
+
+  n_sent = od->onp_pktio_txqs[queue].pktio_send_func (vm, node, queue,
+						      n_left, ptd);
+
+#ifdef VPP_PLATFORM_ET2500
+  if (is_queue_shared)
+    clib_spinlock_unlock (&od->onp_pktio_txqs[queue].lock);
+#endif
 
   if (PREDICT_FALSE (n_sent != n_left))
     {

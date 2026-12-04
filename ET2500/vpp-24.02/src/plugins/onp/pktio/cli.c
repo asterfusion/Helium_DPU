@@ -69,6 +69,73 @@ VLIB_CLI_COMMAND (onp_pktio_flow_dump_command, static) = {
   .function = onp_pktio_flow_dump_command_fn,
 };
 
+static clib_error_t *
+onp_pktio_queues_ctx_dump_command_fn (vlib_main_t *vm,
+				      unformat_input_t *input,
+				      vlib_cli_command_t *cmd)
+{
+  onp_main_t *om = onp_get_main ();
+  vnet_main_t *vnm = om->vnet_main;
+  onp_pktio_t *pktio, *selected_pktio = NULL;
+  u32 hw_if_index = ~0;
+  char *dump = NULL;
+  size_t dump_len = 0;
+  FILE *stream;
+  int rv;
+
+  while (unformat_check_input (input) != UNFORMAT_END_OF_INPUT)
+    {
+      if (hw_if_index != ~0)
+	return clib_error_return (0, "Only one interface may be specified");
+
+      if (unformat (input, "%U", unformat_vnet_hw_interface, vnm,
+		    &hw_if_index))
+	;
+      else
+	return clib_error_return (0, "Unknown input '%U'",
+				  format_unformat_error, input);
+    }
+
+  if (hw_if_index == ~0)
+    return clib_error_return (0, "Please specify an interface");
+
+  pool_foreach (pktio, om->onp_pktios)
+    {
+      if (pktio->hw_if_index == hw_if_index)
+	{
+	  selected_pktio = pktio;
+	  break;
+	}
+    }
+
+  if (selected_pktio == NULL)
+    return clib_error_return (0, "Interface is not an ONP pktio interface");
+
+  stream = open_memstream (&dump, &dump_len);
+  if (stream == NULL)
+    return clib_error_return (0, "Failed to allocate dump stream");
+
+  rv = cnxk_drv_pktio_queues_ctx_dump (vm, selected_pktio->cnxk_pktio_index,
+				       stream);
+  if (fclose (stream) != 0 && rv == 0)
+    rv = -1;
+
+  if (dump_len)
+    vlib_cli_output (vm, "%s", dump);
+  free (dump);
+
+  if (rv)
+    return clib_error_return (0, "NIX queue context dump failed: %d", rv);
+
+  return NULL;
+}
+
+VLIB_CLI_COMMAND (onp_pktio_queues_ctx_dump_command, static) = {
+  .path = "show onp pktio queues context",
+  .short_help = "show onp pktio queues context <interface>",
+  .function = onp_pktio_queues_ctx_dump_command_fn,
+};
+
 static_always_inline clib_error_t *
 onp_flow_parse_ethernet_item (unformat_input_t *input, ethernet_header_t *spec,
 			      u8 *match_all)
@@ -701,7 +768,7 @@ onp_pktio_scheduler_shaping_profile_add_del_command_fn (vlib_main_t *vm, unforma
 
   rc = onp_pktio_root_node_scheduler_shaping_update(vm, om, hw_if_index, scheduler_profile_id, true);
   if (rc)
-    return clib_error_return (0, "onp_pktio_root_node_scheduler_shaping_update error: %u", rc);
+    return clib_error_return (0, "onp_pktio_root_node_scheduler_shaping_update error: %d", rc);
 
   return 0;
 }
@@ -742,7 +809,7 @@ onp_pktio_scheduler_queue_profile_add_del_command_fn (vlib_main_t *vm, unformat_
 
   rc = onp_pktio_mdq_node_scheduler_update(vm, om, hw_if_index, qid, scheduler_profile_id);
   if (rc)
-    return clib_error_return (0, "onp_pktio_mdq_node_scheduler_update error: %u", rc);
+    return clib_error_return (0, "onp_pktio_mdq_node_scheduler_update error: %d", rc);
 
   return 0;
 }

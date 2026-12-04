@@ -380,6 +380,8 @@ u32 cnxk_drv_pktio_flow_query (vlib_main_t *, u32, uword, cnxk_flow_stats_t *);
 
 u32 cnxk_drv_pktio_flow_dump (vlib_main_t *, u32);
 
+i32 cnxk_drv_pktio_queues_ctx_dump (vlib_main_t *, u16 pktio_idx, FILE *file);
+
 u8 cnxk_drv_pktio_is_inl_dev (vlib_main_t *, u16 pktio_idx);
 
 u32 cnxk_drv_pktio_get_lmac_speed(enum LMAC_TYPE lmac_type);
