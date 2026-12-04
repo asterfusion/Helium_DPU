@@ -1867,10 +1867,15 @@ roc_nix_tm_prepare_user_tree(struct roc_nix *roc_nix)
 {
 	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
 	uint32_t nonleaf_id = nix->nb_tx_queues;
+	uint32_t nb_normal_queues;
 	struct nix_tm_node *node = NULL;
 	uint8_t leaf_lvl, lvl, lvl_end;
 	uint32_t parent, i;
 	int rc = 0;
+
+	if (roc_nix->nb_tx_ipsec_queues >= nix->nb_tx_queues)
+		return -EINVAL;
+	nb_normal_queues = nix->nb_tx_queues - roc_nix->nb_tx_ipsec_queues;
 
 	/* Add ROOT, SCH1, SCH2 nodes */
 	parent = ROC_NIX_TM_NODE_ID_INVALID;
@@ -1902,8 +1907,8 @@ roc_nix_tm_prepare_user_tree(struct roc_nix *roc_nix)
 	/* SMQ is mapped to SCH4 when we have TL1 access and SCH3 otherwise */
 	lvl = (nix_tm_have_tl1_access(nix) ? ROC_TM_LVL_SCH4 : ROC_TM_LVL_SCH3);
 
-	/* Add per queue SMQ nodes i.e SCH4 / SCH3 */
-	for (i = 0; i < nix->nb_tx_queues; i++) {
+	/* Add per normal queue SMQ nodes i.e SCH4 / SCH3 */
+	for (i = 0; i < nb_normal_queues; i++) {
 		rc = -ENOMEM;
 		node = nix_tm_node_alloc();
 		if (!node)
@@ -1936,7 +1941,7 @@ roc_nix_tm_prepare_user_tree(struct roc_nix *roc_nix)
 			goto error;
 
 		node->id = i;
-		node->parent_id = parent + i;
+		node->parent_id = parent + (i % nb_normal_queues);
 		node->priority = 0;
 		node->weight = NIX_TM_DFLT_RR_WT;
 		node->shaper_profile_id = ROC_NIX_TM_SHAPER_PROFILE_NONE;
