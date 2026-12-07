@@ -900,12 +900,18 @@ cnxk_pktio_link_advertise_set(vlib_main_t* vm, cnxk_pktio_t* dev,
   nix_info.speed = link_info->speed;
   nix_info.autoneg = link_info->is_autoneg;
 
+  if (link_info->adv_speed_cnt > CNXK_MAX_ADV_SPEEDS)
+    return -EINVAL;
+  nix_info.adv_speed_cnt = link_info->adv_speed_cnt;
+  memcpy(nix_info.adv_speeds, link_info->adv_speeds,
+         nix_info.adv_speed_cnt * sizeof(nix_info.adv_speeds[0]));
+
   rv = roc_nix_mac_link_advertise_set(nix, &nix_info, rpm_id);
   if (rv) {
     cnxk_pktio_err(
-      "roc_nix_mac_link_advertise_set failed with '%s' error on dev %d",
-      roc_error_msg_get(rv), dev->pktio_index, rv);
-    return -1;
+      "roc_nix_mac_link_advertise_set failed with '%s' (%d) on dev %d",
+      roc_error_msg_get(rv), rv, dev->pktio_index);
+    return rv;
   }
   return 0;
 }

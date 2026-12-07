@@ -308,66 +308,79 @@ exit:
 
 }
 
+static uint64_t
+nix_link_mode(int rpm_id, uint32_t speed)
+{
+	switch (speed) {
+	case 10:
+		return rpm_id < 2 ? 1ULL << ETH_MODE_SGMII_10M_BIT : 0;
+	case 100:
+		return rpm_id < 2 ? 1ULL << ETH_MODE_SGMII_100M_BIT : 0;
+	case 1000:
+		return 1ULL << ETH_MODE_1000_BASEX_BIT;
+	case 2500:
+		return rpm_id == 1 ? 1ULL << ETH_MODE_QSGMII_BIT : 0;
+	case 10000:
+		return rpm_id == 2 ? 1ULL << ETH_MODE_10G_C2C_BIT : 0;
+	default:
+		return 0;
+	}
+}
+
 int
 roc_nix_mac_link_advertise_set(struct roc_nix *roc_nix,
-			  struct roc_nix_link_info *link_info, int rpm_id)
+			       struct roc_nix_link_info *link_info, int rpm_id)
 {
 	struct nix *nix = roc_nix_to_nix_priv(roc_nix);
-	struct dev *dev = &nix->dev;
-	struct mbox *mbox = mbox_get(dev->mbox);
+	struct cgx_set_link_mode_rsp *rsp = NULL;
 	struct cgx_set_link_mode_req *req;
-	struct cgx_set_link_mode_rsp *rsp;
-	int rc = -ENOSPC;
+	struct mbox *mbox;
+	uint64_t mode = 0;
+	int rc;
 
+	if (rpm_id < 0 || rpm_id > 2 || link_info->adv_speed_cnt > CNXK_MAX_ADV_SPEEDS)
+		return -EINVAL;
+
+	if (link_info->autoneg && rpm_id == 2 && link_info->adv_speed_cnt)
+		return -EINVAL; /* RPM2 only supports forced link modes. */
+
+	if (link_info->autoneg && rpm_id != 2) {
+		if (!link_info->adv_speed_cnt) {
+			mode = (1ULL << ETH_MODE_1000_BASEX_BIT) |
+			       (1ULL << ETH_MODE_SGMII_100M_BIT) |
+			       (1ULL << ETH_MODE_SGMII_10M_BIT);
+			if (rpm_id == 1)
+				mode |= 1ULL << ETH_MODE_QSGMII_BIT;
+		}
+		for (uint32_t i = 0; i < link_info->adv_speed_cnt; i++) {
+			uint64_t bit = nix_link_mode(rpm_id, link_info->adv_speeds[i]);
+			if (!bit)
+				return -EINVAL;
+			mode |= bit;
+		}
+	} else {
+		mode = nix_link_mode(rpm_id, link_info->speed);
+		if (!mode)
+			return -EINVAL;
+	}
+
+	mbox = mbox_get(nix->dev.mbox);
 	req = mbox_alloc_msg_cgx_set_link_mode(mbox);
-	if (req == NULL) {
-		rc =  -ENOSPC;
+	if (!req) {
+		rc = -ENOSPC;
 		goto exit;
 	}
+	req->args.mode = mode;
 	req->args.speed = link_info->speed;
-	req->args.duplex = link_info->full_duplex;
-	req->args.an = link_info->autoneg;
+	req->args.duplex = rpm_id == 2 ? 1 : link_info->full_duplex;
+	req->args.an = rpm_id == 2 ? 0 : link_info->autoneg;
 
-	if (rpm_id == 2) {
-		req->args.an = 0;
-		req->args.duplex = 1;
-		if (link_info->speed == 10000)
-			req->args.mode = 1ULL << ETH_MODE_10G_C2C_BIT;
-		else if (link_info->speed == 1000)
-			req->args.mode = 1ULL << ETH_MODE_1000_BASEX_BIT;
-		else
-			goto exit;
-	}
-	else if (rpm_id == 1) {
-		if (link_info->speed == 2500)
-			req->args.mode = 1ULL << ETH_MODE_QSGMII_BIT;
-		else if (link_info->speed == 1000)
-			req->args.mode = 1ULL << ETH_MODE_1000_BASEX_BIT;
-		else if (link_info->speed == 100)
-			req->args.mode = 1ULL << ETH_MODE_SGMII_100M_BIT;
-		else if (link_info->speed == 10)
-			req->args.mode = 1ULL << ETH_MODE_SGMII_10M_BIT;
-		else
-			goto exit;
-	}
-	else if (rpm_id == 0) {
-		if (link_info->speed == 1000)
-			req->args.mode = 1ULL << ETH_MODE_1000_BASEX_BIT;
-		else if (link_info->speed == 100)
-			req->args.mode = 1ULL << ETH_MODE_SGMII_100M_BIT;
-		else if (link_info->speed == 10)
-			req->args.mode = 1ULL << ETH_MODE_SGMII_10M_BIT;
-		else
-			goto exit;
-	}
-	else
-		goto exit;
-
-	rc = mbox_process_msg(mbox, (void**)(&rsp));
+	rc = mbox_process_msg(mbox, (void **)&rsp);
+	if (rc == 0 && rsp != NULL && rsp->status != 0)
+		rc = rsp->status;
 exit:
 	mbox_put(mbox);
 	return rc;
-
 }
 
 int

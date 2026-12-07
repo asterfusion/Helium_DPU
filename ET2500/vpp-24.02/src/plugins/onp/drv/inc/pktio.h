@@ -258,6 +258,8 @@ typedef struct
   u32 is_autoneg : 1;
   u32 speed : 20;
   u64 lmac_type_id;
+  uint32_t adv_speed_cnt;
+  uint32_t adv_speeds[CNXK_MAX_ADV_SPEEDS];
 } cnxk_pktio_link_info_t;
 
 typedef enum

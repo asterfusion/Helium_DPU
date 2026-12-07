@@ -351,7 +351,7 @@ VLIB_CLI_COMMAND(get_onp_interface_link_info_command, static) = {
 
 static clib_error_t*
 set_onp_interface_link_info(vlib_main_t* vm, unformat_input_t* input, vlib_cli_command_t* cmd) {
-  clib_error_t* error = 0;
+  int rv;
   u32 hw_if_index;
   onp_pktio_t* pktio = NULL;
   onp_main_t* om = onp_get_main();
@@ -367,7 +367,8 @@ set_onp_interface_link_info(vlib_main_t* vm, unformat_input_t* input, vlib_cli_c
           break;
         }
       }
-      // cnxk_drv_pktio_link_info_get(vm, pktio->cnxk_pktio_index, &link_info);
+      if (pktio == vec_end(om->onp_pktios))
+        return clib_error_return(0, "Expected an ONP interface");
     } else if (unformat(input, "an enable")) {
       link_info.is_autoneg = 1;
     } else if (unformat(input, "an disable")) {
@@ -378,6 +379,16 @@ set_onp_interface_link_info(vlib_main_t* vm, unformat_input_t* input, vlib_cli_c
       link_info.is_full_duplex = 0;
     } else if (unformat(input, "speed %u", &speed)) {
       link_info.speed = speed;
+    } else if (unformat(input, "adv all")) {
+      link_info.adv_speed_cnt = 0;
+    } else if (unformat(input, "adv")) {
+      link_info.adv_speed_cnt = 0;
+      do {
+        if (link_info.adv_speed_cnt >= CNXK_MAX_ADV_SPEEDS ||
+            !unformat(input, "%u", &speed) || !speed)
+          return clib_error_return(0, "Invalid advertised speed list");
+        link_info.adv_speeds[link_info.adv_speed_cnt++] = speed;
+      } while (unformat(input, ","));
     } else {
       return clib_error_return(0, "Invalid input '%U'", format_unformat_error,
                                input);
@@ -388,17 +399,17 @@ set_onp_interface_link_info(vlib_main_t* vm, unformat_input_t* input, vlib_cli_c
     return clib_error_return(0, "Please specify a valid interface.");
   }
 
-  cnxk_drv_pktio_link_advertise_set (
+  rv = cnxk_drv_pktio_link_advertise_set (
     vm, pktio->cnxk_pktio_index, &link_info,
     onp_platform_to_drv_pktio_platform (om->platform_type));
 
-  return error;
+  return rv ? clib_error_return(0, "Link settings failed (%d)", rv) : NULL;
 }
 
 VLIB_CLI_COMMAND(set_onp_interface_link_info_command, static) = {
   .path = "set onp interface link info",
   .short_help = "set onp interface link info <interface> [an <enable | disable>] "
-                "[duplex <full | half>] | speed <speed>]",
+                "[duplex <full | half>] [speed <speed>] [adv <s1[,s2...] | all>]",
   .function = set_onp_interface_link_info,
 };
 
