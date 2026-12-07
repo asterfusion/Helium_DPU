@@ -9,6 +9,7 @@
 #include <vnet/ip/ip6_packet.h>
 #include <vnet/ethernet/ethernet.h>
 #include <vnet/ethernet/qinq.h>
+#include <vnet/qos/qos_record.h>
 #include <vppinfra/bihash_24_8.h>
 #include <vppinfra/hash.h>
 #include <vppinfra/tw_timer_1t_3w_1024sl_ov.h>
@@ -272,10 +273,12 @@ int ipoe_qinq_ip6_route_add_del (u32 table_id,
 void ipoe_qinq_ip6_route_flush_interface (u32 sw_if_index);
 
 static_always_inline void
-ipoe_mark_hqos (vlib_buffer_t *b, const ipoe_session_t *session)
+ipoe_mark_hqos (vlib_buffer_t *b, const ipoe_session_t *session,
+		dpo_proto_t dproto, qos_bits_t qos_bits)
 {
   if (session->hqos_user_id == UINT32_MAX)
     return;
+  qos_record_ip_buffer (b, dproto, qos_bits);
   vnet_buffer2 (b)->hqos_user_id = session->hqos_user_id;
   b->flags |= VLIB_BUFFER_ACL_SET_USER_VALID;
   b->flags &= ~VLIB_BUFFER_ACL_SET_GUSER_IP_RANGE_VALID;

@@ -93,7 +93,8 @@ ipoe_output_check_packet (vlib_main_t *vm, vlib_buffer_t *b,
 			  ipoe_session_t **session_out, u64 *external_index,
 			  u32 *counter_index,
 			  u32 *packet_bytes, ip4_address_t *dst_ip,
-			  u8 *vlan_depth, ipoe_output_error_t *error)
+			  u8 *vlan_depth, qos_bits_t *qos_bits,
+			  ipoe_output_error_t *error)
 {
   ipoe_main_t *im = &ipoe_main;
   ipoe_ip4_view_t view;
@@ -109,6 +110,7 @@ ipoe_output_check_packet (vlib_main_t *vm, vlib_buffer_t *b,
   *packet_bytes = 0;
   dst_ip->as_u32 = 0;
   *vlan_depth = 0;
+  *qos_bits = 0;
   if (sw_if_index >= vec_len (im->interfaces) ||
       !im->interfaces[sw_if_index].enabled)
     {
@@ -132,6 +134,7 @@ ipoe_output_check_packet (vlib_main_t *vm, vlib_buffer_t *b,
     }
 
   ip4 = view.ip4;
+  *qos_bits = ip4->tos;
   *dst_ip = ip4->dst_address;
   *packet_bytes = vlib_buffer_length_in_chain (vm, b);
   if (ipoe_ip4_is_dhcp_downstream (&view))
@@ -184,6 +187,7 @@ VLIB_NODE_FN (ipoe_output_node) (vlib_main_t *vm,
 	  ipoe_session_t *session;
 	  u32 counter_index;
 	  u32 packet_bytes;
+	  qos_bits_t qos_bits;
 	  u8 vlan_depth;
 	  u32 next0;
 
@@ -197,10 +201,10 @@ VLIB_NODE_FN (ipoe_output_node) (vlib_main_t *vm,
 	  result0 = ipoe_output_check_packet (vm, b0, &session,
 					&external_index, &counter_index,
 					&packet_bytes, &dst_ip, &vlan_depth,
-					&error0);
+					&qos_bits, &error0);
 	  if (result0 == IPOE_OUTPUT_RESULT_PASS)
 	    {
-	      ipoe_mark_hqos (b0, session);
+	      ipoe_mark_hqos (b0, session, DPO_PROTO_IP4, qos_bits);
 	      if (ipoe_session_police (vm, b0, session, VLIB_TX))
 		{
 		  next0 = IPOE_OUTPUT_NEXT_DROP;

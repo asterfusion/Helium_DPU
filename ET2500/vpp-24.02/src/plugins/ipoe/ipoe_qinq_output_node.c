@@ -97,6 +97,7 @@ VLIB_NODE_FN (ipoe_qinq_output_node) (vlib_main_t *vm,
 	  ipoe_downstream_lookup_result_t lookup_result;
 	  ipoe_session_t *session = 0;
 	  u32 packet_bytes = vlib_buffer_length_in_chain (vm, b);
+	  qos_bits_t qos_bits = ip4->tos;
 
 	  if (context)
 	    {
@@ -128,7 +129,7 @@ VLIB_NODE_FN (ipoe_qinq_output_node) (vlib_main_t *vm,
 		  vnet_buffer (b)->sw_if_index[VLIB_TX] =
 		    session->qinq.parent_sw_if_index;
 		  next = IPOE_QINQ_OUTPUT_NEXT_INTERFACE_OUTPUT;
-			  ipoe_mark_hqos (b, session);
+			  ipoe_mark_hqos (b, session, DPO_PROTO_IP4, qos_bits);
 			  if (ipoe_session_police (vm, b, session, VLIB_TX))
 			    {
 			      next = IPOE_QINQ_OUTPUT_NEXT_DROP;
