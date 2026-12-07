@@ -473,6 +473,7 @@ VLIB_NODE_FN (lcp_copp_input_init_node)
       u32 next;
 
       lcp_buffer_clear_copp_processed (b);
+      vnet_buffer2 (b)->lcp_host_copy_done = 0;
       vnet_buffer2 (b)->trap_id = LCP_TRAP_INVALID;
       vnet_feature_next (&next, b);
       nexts[i] = next;
