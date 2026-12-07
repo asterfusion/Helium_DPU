@@ -39,6 +39,7 @@ VLIB_NODE_FN (ipoe_qinq_ip6_output_node) (vlib_main_t *vm,
       ipoe_qinq_ip6_error_t error = IPOE_QINQ_IP6_ERROR_INVALID_DPO;
       u32 next = 1;
       u32 bytes = vlib_buffer_length_in_chain (vm, b);
+      qos_bits_t qos_bits = ip6_traffic_class_network_order (ip6);
 
       if (!context)
 	goto enqueue;
@@ -67,7 +68,7 @@ VLIB_NODE_FN (ipoe_qinq_ip6_output_node) (vlib_main_t *vm,
 	{
 	  vnet_buffer (b)->sw_if_index[VLIB_TX] =
 	    session->qinq.parent_sw_if_index;
-	  ipoe_mark_hqos (b, session);
+	  ipoe_mark_hqos (b, session, DPO_PROTO_IP6, qos_bits);
 	  if (ipoe_session_police (vm, b, session, VLIB_TX))
 	    {
 	      error = IPOE_QINQ_IP6_ERROR_POLICER_DROP;

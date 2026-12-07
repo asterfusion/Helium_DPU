@@ -17,6 +17,25 @@
 #define __QOS_RECORD_H__
 
 #include <vnet/qos/qos_types.h>
+#include <vnet/dpo/dpo.h>
+
+static_always_inline void
+qos_record_ip_buffer (vlib_buffer_t *b, dpo_proto_t dproto,
+                      qos_bits_t qos_bits)
+{
+  if (b->flags &
+      (VNET_BUFFER_F_QOS_DATA_VALID | VLIB_BUFFER_ACL_SET_TC_VALID))
+    return;
+
+  if (dproto != DPO_PROTO_IP4 && dproto != DPO_PROTO_IP6)
+    return;
+
+  vnet_buffer2 (b)->tc_index = 0;
+  vnet_buffer2 (b)->tc_index_dpo = dproto;
+  vnet_buffer2 (b)->qos.bits = qos_bits;
+  vnet_buffer2 (b)->qos.source = QOS_SOURCE_IP;
+  b->flags |= VNET_BUFFER_F_QOS_DATA_VALID;
+}
 
 extern int qos_record_disable (u32 sw_if_index, qos_source_t input_source);
 extern int qos_record_enable (u32 sw_if_index, qos_source_t input_source);

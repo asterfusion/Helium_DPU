@@ -9,6 +9,7 @@
 #include <vlib/vlib.h>
 #include <vlibmemory/api.h>
 #include <vnet/vnet.h>
+#include <vnet/qos/qos_record.h>
 #include <vnet/ip/ip4_packet.h>
 #include <vnet/ip/ip6_link.h>
 #include <vnet/ethernet/arp_packet.h>
@@ -426,6 +427,27 @@ pppoe_build_rewrite (vnet_main_t * vnm,
   return rw;
 }
 
+static_always_inline void
+pppoe_record_ip_qos (const ip_adjacency_t *adj, vlib_buffer_t *b)
+{
+  const void *current = vlib_buffer_get_current (b);
+
+  switch (adj->ia_link)
+    {
+    case VNET_LINK_IP4:
+      qos_record_ip_buffer (
+        b, DPO_PROTO_IP4, ((const ip4_header_t *) current)->tos);
+      break;
+    case VNET_LINK_IP6:
+      qos_record_ip_buffer (
+        b, DPO_PROTO_IP6,
+        ip6_traffic_class_network_order ((const ip6_header_t *) current));
+      break;
+    default:
+      break;
+    }
+}
+
 static void
 pppoe_mark_hqos (const ip_adjacency_t *adj, vlib_buffer_t *b)
 {
@@ -446,6 +468,7 @@ pppoe_mark_hqos (const ip_adjacency_t *adj, vlib_buffer_t *b)
   vnet_buffer2 (b)->hqos_user_id = session->hqos_user_id;
   b->flags |= VLIB_BUFFER_ACL_SET_USER_VALID;
   b->flags &= ~VLIB_BUFFER_ACL_SET_GUSER_IP_RANGE_VALID;
+  pppoe_record_ip_qos (adj, b);
 }
 
 /**
