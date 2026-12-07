@@ -99,6 +99,8 @@ autoreply define onp_set_port_link_info
   bool is_autoneg;
   bool is_full_duplex;
   u32 speed; /* in Mbps */
+  u32 adv_speed_cnt; /* 0 = all supported speeds */
+  u32 adv_speeds[adv_speed_cnt]; /* in Mbps */
 };
 
 /**

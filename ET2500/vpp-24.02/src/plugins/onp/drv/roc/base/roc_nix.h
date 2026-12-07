@@ -402,6 +402,8 @@ struct roc_nix_sq {
 	bool enable;
 };
 
+#define CNXK_MAX_ADV_SPEEDS 16
+
 struct roc_nix_link_info {
 	uint64_t status : 1;
 	uint64_t full_duplex : 1;
@@ -410,6 +412,8 @@ struct roc_nix_link_info {
 	uint64_t autoneg : 1;
 	uint64_t fec : 2;
 	uint64_t port : 8;
+	uint32_t adv_speed_cnt;
+	uint32_t adv_speeds[CNXK_MAX_ADV_SPEEDS];
 };
 
 /** Maximum name length for extended statistics counters */

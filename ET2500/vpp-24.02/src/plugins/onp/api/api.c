@@ -328,12 +328,27 @@ vl_api_onp_set_port_link_info_t_handler(vl_api_onp_set_port_link_info_t* mp) {
     }
   }
 
+  if (rv)
+    {
+      rv = VNET_API_ERROR_INVALID_SW_IF_INDEX;
+      goto bad_sw_if_index;
+    }
+
   cnxk_pktio_link_info_t link_info = {};
+  link_info.adv_speed_cnt = ntohl(mp->adv_speed_cnt);
+  if (link_info.adv_speed_cnt > CNXK_MAX_ADV_SPEEDS ||
+      vl_msg_api_get_msg_length(mp) < sizeof(*mp) + link_info.adv_speed_cnt * sizeof(u32))
+    {
+      rv = VNET_API_ERROR_INVALID_VALUE;
+      goto bad_sw_if_index;
+    }
+  for (u32 i = 0; i < link_info.adv_speed_cnt; i++)
+    link_info.adv_speeds[i] = ntohl(mp->adv_speeds[i]);
   link_info.is_full_duplex = mp->is_full_duplex;
   link_info.is_autoneg = mp->is_autoneg;
   link_info.speed = ntohl(mp->speed);
 
-  cnxk_drv_pktio_link_advertise_set (
+  rv = cnxk_drv_pktio_link_advertise_set (
     vm, pktio->cnxk_pktio_index, &link_info,
     onp_platform_to_drv_pktio_platform (om->platform_type));
 
