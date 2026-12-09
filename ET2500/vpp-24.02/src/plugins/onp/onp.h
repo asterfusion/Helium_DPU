@@ -229,6 +229,7 @@ typedef enum
 {
   ONP_PLATFORM_UNKNOWN = 0,
   ONP_PLATFORM_ET2500,
+  ONP_PLATFORM_ET2700,
   ONP_PLATFORM_ET3600,
 } onp_platform_t;
 
@@ -239,6 +240,8 @@ onp_platform_to_string (onp_platform_t platform)
     {
     case ONP_PLATFORM_ET2500:
       return "ONP_PLATFORM_ET2500";
+    case ONP_PLATFORM_ET2700:
+      return "ONP_PLATFORM_ET2700";
     case ONP_PLATFORM_ET3600:
       return "ONP_PLATFORM_ET3600";
     default:
@@ -253,6 +256,8 @@ onp_platform_to_drv_pktio_platform (onp_platform_t platform)
     {
     case ONP_PLATFORM_ET2500:
       return CNXK_PKTIO_PLATFORM_ET2500;
+    case ONP_PLATFORM_ET2700:
+      return CNXK_PKTIO_PLATFORM_ET2700;
     case ONP_PLATFORM_ET3600:
       return CNXK_PKTIO_PLATFORM_ET3600;
     default:
