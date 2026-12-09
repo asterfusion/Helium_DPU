@@ -135,7 +135,7 @@ static const onp_port_map_entry_t onp_et2500_port_map[ET2500_PORT_NUM + 1] = {
   { ONP_PORT_TYPE_SFP, -1, -1 }, { ONP_PORT_TYPE_SFP, -1, -1 },
 };
 
-/* ---------------------- ET3600 ---------------------- */
+/* ---------------------- ET3600 / ET2700 ---------------------- */
 
 #define ET3600_SYSFS_BASE "/sys/bus/i2c/devices/4-0040"
 #define ET3600_PORT_NUM 4
@@ -169,6 +169,7 @@ onp_get_platform_desc (onp_main_t *om)
 	};
 	return &desc;
       }
+    case ONP_PLATFORM_ET2700:
     case ONP_PLATFORM_ET3600:
       {
 	static const onp_platform_desc_t desc = {

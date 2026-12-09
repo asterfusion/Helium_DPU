@@ -1344,6 +1344,7 @@ cnxk_drv_pktio_link_advertise_set (vlib_main_t *vm, u16 pktio_index,
 							link_info, rpm_id);
 
       }
+    case CNXK_PKTIO_PLATFORM_ET2700:
     case CNXK_PKTIO_PLATFORM_ET3600:
     case CNXK_PKTIO_PLATFORM_UNKNOWN:
     default:
