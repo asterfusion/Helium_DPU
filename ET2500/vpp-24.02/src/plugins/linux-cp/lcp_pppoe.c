@@ -20,6 +20,7 @@
 #include <vnet/dpo/interface_tx_dpo.h>
 #include <vnet/adj/adj_midchain.h>
 #include <vnet/adj/adj_mcast.h>
+#include <vnet/bonding/node.h>
 #include <vnet/fib/fib_sas.h>
 #include <vppinfra/error.h>
 #include <linux-cp/lcp.api_enum.h>
@@ -2658,18 +2659,22 @@ static_always_inline void
 lcp_pppoe_rx_key_carrier (vlib_buffer_t *b, u16 single_vlan_id,
 			  u32 *key_sw_if_index, u16 *key_vlan_id)
 {
+  u32 rx_sw_if_index = vnet_buffer (b)->sw_if_index[VLIB_RX];
+
   if (qinq_buffer_matches_rx (b))
     {
-      *key_sw_if_index = vnet_buffer (b)->sw_if_index[VLIB_RX];
+      *key_sw_if_index = rx_sw_if_index;
       *key_vlan_id = 0;
       return;
     }
 
-  if ((b->flags & VLIB_BUFFER_NOT_PHY_INTF) &&
+  if (bond_get_bond_if_by_sw_if_index (rx_sw_if_index))
+    *key_sw_if_index = rx_sw_if_index;
+  else if ((b->flags & VLIB_BUFFER_NOT_PHY_INTF) &&
       vnet_buffer2 (b)->l2_rx_sw_if_index != ~0)
     *key_sw_if_index = vnet_buffer2 (b)->l2_rx_sw_if_index;
   else
-    *key_sw_if_index = vnet_buffer (b)->sw_if_index[VLIB_RX];
+    *key_sw_if_index = rx_sw_if_index;
 
   *key_vlan_id = single_vlan_id;
 }
