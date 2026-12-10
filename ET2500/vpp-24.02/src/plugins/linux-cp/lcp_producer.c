@@ -23,6 +23,7 @@
 #include <linux-cp/lcp.api_enum.h>
 #include <linux-cp/lcp_interface.h>
 #include <linux-cp/lcp_match.h>
+#include <linux-cp/lcp_match_inlines.h>
 #include <linux-cp/lcp_punt.h>
 #include <linux-cp/lcp_stats.h>
 
@@ -288,12 +289,13 @@ lcp_ip_producer_inline (vlib_main_t *vm, vlib_node_runtime_t *node,
 	  u32 bi = from[0], next, original_next;
 	  vlib_buffer_t *b = vlib_get_buffer (vm, bi);
 	  lcp_action_result_t action_result;
-	  lcp_packet_view_t view = { 0 };
-	  lcp_match_result_t result = { 0 };
+	  lcp_packet_view_t view;
+	  lcp_match_result_t result;
 	  lcp_ip_metadata_t metadata = { 0 };
 	  const lcp_ip_metadata_t *metadata_ptr = NULL;
 	  u32 packet_context = context;
 	  u8 metadata_source = 0;
+	  bool parsed;
 
 	  bool copp_processed = lcp_buffer_copp_processed (b);
 
@@ -328,7 +330,28 @@ lcp_ip_producer_inline (vlib_main_t *vm, vlib_node_runtime_t *node,
 	      metadata_source = 1;
 	    }
 
-	  bool parsed = lcp_packet_parse_for_match (vm, b, packet_context, metadata_ptr,
+	  /* Transit TCP/UDP that cannot match a CoPP rule stays on the
+	   * forwarding path without parsing or zeroing the packet view. */
+	  if (PREDICT_TRUE (!(b->flags & VLIB_BUFFER_IS_TRACED)) &&
+	      (adapter == LCP_IP_ADAPTER_UNICAST ||
+	       adapter == LCP_IP_ADAPTER_MULTICAST) &&
+	      lcp_transport_can_skip (
+		b, packet_context, false,
+		adapter == LCP_IP_ADAPTER_MULTICAST, metadata_ptr))
+	    {
+	      to_next[0] = bi;
+	      from++;
+	      to_next++;
+	      n_left--;
+	      n_left_to_next--;
+	      vlib_validate_buffer_enqueue_x1 (vm, node, next_index, to_next,
+					       n_left_to_next, bi, next);
+	      continue;
+	    }
+
+	  clib_memset (&view, 0, sizeof (view));
+	  clib_memset (&result, 0, sizeof (result));
+	  parsed = lcp_packet_parse_for_match (vm, b, packet_context, metadata_ptr,
                                   adapter == LCP_IP_ADAPTER_MULTICAST,
 				  &view);
 	  if (parsed && adapter == LCP_IP_ADAPTER_LOCAL && shallow_enabled &&
@@ -466,21 +489,60 @@ VLIB_NODE_FN (lcp_copp_input_init_node)
 {
   u32 *buffers = vlib_frame_vector_args (frame);
   u16 nexts[VLIB_FRAME_SIZE];
+  u32 n = frame->n_vectors;
+  u32 i;
 
-  for (u32 i = 0; i < frame->n_vectors; i++)
+  if (PREDICT_TRUE (n > 0))
+    {
+      vlib_buffer_t *b0 = vlib_get_buffer (vm, buffers[0]);
+      u32 cfg0 = b0->current_config_index;
+      u32 same = 1;
+
+      for (i = 1; i < n; i++)
+	{
+	  if (vlib_get_buffer (vm, buffers[i])->current_config_index != cfg0)
+	    {
+	      same = 0;
+	      break;
+	    }
+	}
+
+      if (PREDICT_TRUE (same))
+	{
+	  u32 next0;
+	  u32 new_cfg;
+
+	  vnet_buffer2 (b0)->lcp_host_copy_done = 0;
+	  vnet_buffer2 (b0)->trap_id = LCP_TRAP_INVALID;
+	  vnet_feature_next (&next0, b0);
+	  new_cfg = b0->current_config_index;
+	  nexts[0] = next0;
+	  for (i = 1; i < n; i++)
+	    {
+	      vlib_buffer_t *b = vlib_get_buffer (vm, buffers[i]);
+	      vnet_buffer2 (b)->lcp_host_copy_done = 0;
+	      vnet_buffer2 (b)->trap_id = LCP_TRAP_INVALID;
+	      b->current_config_index = new_cfg;
+	      nexts[i] = next0;
+	    }
+	  vlib_buffer_enqueue_to_next (vm, node, buffers, nexts, n);
+	  return n;
+	}
+    }
+
+  for (i = 0; i < n; i++)
     {
       vlib_buffer_t *b = vlib_get_buffer (vm, buffers[i]);
       u32 next;
 
-      lcp_buffer_clear_copp_processed (b);
       vnet_buffer2 (b)->lcp_host_copy_done = 0;
       vnet_buffer2 (b)->trap_id = LCP_TRAP_INVALID;
       vnet_feature_next (&next, b);
       nexts[i] = next;
     }
 
-  vlib_buffer_enqueue_to_next (vm, node, buffers, nexts, frame->n_vectors);
-  return frame->n_vectors;
+  vlib_buffer_enqueue_to_next (vm, node, buffers, nexts, n);
+  return n;
 }
 
 VLIB_NODE_FN (lcp_ip4_producer_node)
