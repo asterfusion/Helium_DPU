@@ -354,7 +354,7 @@ hqos_enqueue_to_tx_node(vlib_main_t * vm, vlib_node_runtime_t * node,
             t2 = vlib_add_trace (vm, node, buffers[2], sizeof (hqos_postprocess_trace_t));
             t2->tx_sw_if_index = vnet_buffer (buffers[2])->sw_if_index[VLIB_TX];
             t2->actual_tx_sw_if_index = sw_if_index[2];
-            t2->use_tc = hi0->flags & VNET_HW_INTERFACE_FLAG_USE_TC;
+            t2->use_tc = hi2->flags & VNET_HW_INTERFACE_FLAG_USE_TC;
             t2->tc = vnet_buffer2(buffers[2])->tc_index;
         }
         if (PREDICT_FALSE (buffers[3]->flags & VLIB_BUFFER_IS_TRACED))
@@ -362,7 +362,7 @@ hqos_enqueue_to_tx_node(vlib_main_t * vm, vlib_node_runtime_t * node,
             t3 = vlib_add_trace (vm, node, buffers[3], sizeof (hqos_postprocess_trace_t));
             t3->tx_sw_if_index = vnet_buffer (buffers[3])->sw_if_index[VLIB_TX];
             t3->actual_tx_sw_if_index = sw_if_index[3];
-            t3->use_tc = hi0->flags & VNET_HW_INTERFACE_FLAG_USE_TC;
+            t3->use_tc = hi3->flags & VNET_HW_INTERFACE_FLAG_USE_TC;
             t3->tc = vnet_buffer2(buffers[3])->tc_index;
         }
 
