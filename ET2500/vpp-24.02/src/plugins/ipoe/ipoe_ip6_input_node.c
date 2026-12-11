@@ -11,6 +11,7 @@ typedef enum
   IPOE_IP6_INPUT_ERROR_SESSION_INACTIVE,
   IPOE_IP6_INPUT_ERROR_SESSION_EXPIRED,
   IPOE_IP6_INPUT_ERROR_ACCESS_MISMATCH,
+  IPOE_IP6_INPUT_ERROR_L2_HEADER_INVALID,
   IPOE_IP6_INPUT_ERROR_MAC_MISMATCH,
   IPOE_IP6_INPUT_ERROR_POLICER_DROP,
   IPOE_IP6_INPUT_N_ERROR,
@@ -23,6 +24,7 @@ static char *ipoe_ip6_input_error_strings[] = {
   "inactive IPoE IPv6 session packets",
   "expired IPoE IPv6 session packets",
   "IPoE IPv6 session access mismatch packets",
+  "IPoE IPv6 L2 header invalid packets",
   "IPoE IPv6 session MAC mismatch packets",
   "IPoE IPv6 session policer drop packets",
 };
@@ -81,6 +83,18 @@ ipoe_ip6_control_whitelist (vlib_buffer_t *b, const ip6_header_t *ip6)
     (next[0] == 133 || next[0] == 135 || next[0] == 136);
 }
 
+static_always_inline ethernet_header_t *
+ipoe_ip6_get_l2_header (vlib_buffer_t *b)
+{
+  i32 l2_offset = vnet_buffer (b)->l2_hdr_offset;
+
+  if (!(b->flags & VNET_BUFFER_F_L2_HDR_OFFSET_VALID) ||
+      l2_offset < -(i32) VLIB_BUFFER_PRE_DATA_SIZE ||
+      l2_offset + (i32) sizeof (ethernet_header_t) > b->current_data)
+    return 0;
+  return (ethernet_header_t *) (b->data + l2_offset);
+}
+
 static uword
 ipoe_ip6_input_inline (vlib_main_t *vm, vlib_node_runtime_t *node,
 		       vlib_frame_t *frame, u8 l2)
@@ -96,6 +110,7 @@ ipoe_ip6_input_inline (vlib_main_t *vm, vlib_node_runtime_t *node,
       u32 sw_if_index = vnet_buffer (b)->sw_if_index[VLIB_RX];
       ethernet_header_t *eth;
       ip6_header_t *ip6;
+      ipoe_interface_t *intf;
       ipoe_session_t *session = 0;
       ipoe_ip6_input_error_t error = IPOE_IP6_INPUT_ERROR_NO_BINDING;
       u32 bytes = vlib_buffer_length_in_chain (vm, b);
@@ -108,6 +123,7 @@ ipoe_ip6_input_inline (vlib_main_t *vm, vlib_node_runtime_t *node,
 	  error = IPOE_IP6_INPUT_ERROR_INTERFACE_DISABLED;
 	  goto drop;
 	}
+      intf = vec_elt_at_index (im->interfaces, sw_if_index);
       ip6 = ipoe_ip6_input_header (b, l2, &eth);
       if (!ip6 || (clib_net_to_host_u32 (ip6->ip_version_traffic_class_and_flow_label) >> 28) != 6)
 	{
@@ -125,18 +141,27 @@ ipoe_ip6_input_inline (vlib_main_t *vm, vlib_node_runtime_t *node,
 	error = IPOE_IP6_INPUT_ERROR_SESSION_EXPIRED;
       else if (session->sw_if_index != sw_if_index)
 	error = IPOE_IP6_INPUT_ERROR_ACCESS_MISMATCH;
-      else if (l2 && memcmp (session->user_mac.bytes, eth->src_address, 6))
-	error = IPOE_IP6_INPUT_ERROR_MAC_MISMATCH;
       else
 	{
-	  if (ipoe_session_police (vm, b, session, VLIB_RX))
+	  if (intf->access_mode == IPOE_INTERNAL_ACCESS_MODE_L2 && !eth)
+	    eth = ipoe_ip6_get_l2_header (b);
+	  if (intf->access_mode == IPOE_INTERNAL_ACCESS_MODE_L2 && !eth)
+	    error = IPOE_IP6_INPUT_ERROR_L2_HEADER_INVALID;
+	  else if (intf->access_mode == IPOE_INTERNAL_ACCESS_MODE_L2 &&
+		   memcmp (session->user_mac.bytes, eth->src_address,
+			   sizeof (eth->src_address)))
+	    error = IPOE_IP6_INPUT_ERROR_MAC_MISMATCH;
+	  else if (ipoe_session_police (vm, b, session, VLIB_RX))
 	    {
 	      error = IPOE_IP6_INPUT_ERROR_POLICER_DROP;
 	      goto drop;
 	    }
-	  ipoe_session_counter_add (session->counter_index,
-	    IPOE_SESSION_COUNTER_UPSTREAM_FORWARD, bytes);
-	  goto enqueue;
+	  else
+	    {
+	      ipoe_session_counter_add (session->counter_index,
+		IPOE_SESSION_COUNTER_UPSTREAM_FORWARD, bytes);
+	      goto enqueue;
+	    }
 	}
       ipoe_session_counter_add (session->counter_index,
 	IPOE_SESSION_COUNTER_UPSTREAM_GATE_DROP, bytes);
@@ -177,4 +202,5 @@ VNET_FEATURE_INIT (ipoe_l2_ip6_input, static) = {
 };
 VNET_FEATURE_INIT (ipoe_ip6_input, static) = {
   .arc_name = "ip6-unicast", .node_name = "ipoe-ip6-input",
+  .runs_before = VNET_FEATURES ("ip6-lookup"),
 };
