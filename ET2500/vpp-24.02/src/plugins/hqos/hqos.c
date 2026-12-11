@@ -1687,7 +1687,7 @@ hqos_init (vlib_main_t * vm)
     vec_zero(hm->hqos_port_ptr_vec);
 
     //port fifo
-    hm->hqos_port_fifo_vec = vec_new(hqos_port_fifo_t *, hm->hqos_node_port_max);
+    hm->hqos_port_fifo_vec = vec_new(hqos_port_fifo_t, hm->hqos_node_port_max);
     vec_zero(hm->hqos_port_fifo_vec);
 
     //hqos_node_port refcnt
