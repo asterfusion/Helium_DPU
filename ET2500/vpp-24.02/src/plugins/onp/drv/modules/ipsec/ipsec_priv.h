@@ -12,7 +12,7 @@
 #include <onp/drv/inc/ipsec.h>
 
 #define CNXK_IPSEC_COMMAND_TIMEOUT 4
-#define CNXK_MAX_TOTAL_IPSEC_SA	   3600
+#define CNXK_MAX_TOTAL_IPSEC_SA	   8192
 /* Should be part of ROC */
 #define CNXK_ROC_SALT_LEN 4
 
