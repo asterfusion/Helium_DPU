@@ -255,10 +255,11 @@ ikev2_sa_get_child (ikev2_sa_t * sa, u32 spi, ikev2_protocol_id_t prot_id,
 		    int by_initiator)
 {
   ikev2_child_sa_t *c;
+
   vec_foreach (c, sa->childs)
   {
     ikev2_sa_proposal_t *proposal =
-      by_initiator ? &c->i_proposals[0] : &c->r_proposals[0];
+      by_initiator ? c->i_proposals : c->r_proposals;
     if (proposal && proposal->spi == spi && proposal->protocol_id == prot_id)
       return c;
   }
@@ -1225,12 +1226,15 @@ ikev2_process_auth_req (vlib_main_t * vm, ikev2_sa_t * sa,
   /* select or create 1st child SA */
   if (sa->is_initiator)
     {
+      if (vec_len (sa->childs) == 0)
+	goto malformed;
       first_child_sa = &sa->childs[0];
     }
   else
     {
       ikev2_sa_free_all_child_sa (&sa->childs);
       vec_add2 (sa->childs, first_child_sa, 1);
+      clib_memset (first_child_sa, 0, sizeof (*first_child_sa));
     }
 
 
@@ -1697,6 +1701,7 @@ ikev2_process_create_child_sa_req (vlib_main_t * vm,
 	      goto cleanup_and_exit;
 	    }
 	  vec_add2 (sa->rekey, rekey, 1);
+	  clib_memset (rekey, 0, sizeof (*rekey));
 	  rekey->notify_type = 0;
 	  rekey->kex = 0;
 	  rekey->protocol_id = n->protocol_id;
@@ -1730,6 +1735,7 @@ ikev2_process_create_child_sa_req (vlib_main_t * vm,
 	{
 	  /* create new child SA */
 	  vec_add2 (sa->new_child, rekey, 1);
+	  clib_memset (rekey, 0, sizeof (*rekey));
 	  rekey->notify_type = 0;
 	  rekey->kex = 0;
 	  if (!ikev2_process_create_child_sa_rekey (
@@ -5250,6 +5256,7 @@ ikev2_rekey_child_sa_internal (vlib_main_t * vm, ikev2_sa_t * sa,
   ikev2_rekey_t *rekey;
   vec_reset_length (sa->rekey);
   vec_add2 (sa->rekey, rekey, 1);
+  clib_memset (rekey, 0, sizeof (*rekey));
   rekey->kex = 0;
   ikev2_sa_proposal_t *proposals = vec_dup (csa->i_proposals);
 
@@ -5584,72 +5591,59 @@ ikev2_profile_natt_disable (u8 * name)
   return 0;
 }
 
+typedef struct
+{
+  u32 spi;
+  u32 stat_index;
+} ikev2_ipsec_sa_snapshot_t;
+
 static void
-ikev2_mngr_process_ipsec_sa (ipsec_sa_t * ipsec_sa)
+ikev2_mngr_process_ipsec_sa (ikev2_child_sa_t *child, ikev2_profile_t *p,
+			     u32 sa_id, u32 spi,
+			     ikev2_ipsec_sa_snapshot_t *snapshots,
+			     uword *snapshot_by_id)
 {
   ikev2_main_t *km = &ikev2_main;
   vlib_main_t *vm = km->vlib_main;
-  ikev2_main_per_thread_data_t *tkm;
-  ikev2_sa_t *fsa = 0;
-  ikev2_profile_t *p = 0;
-  ikev2_child_sa_t *fchild = 0;
-  f64 now = vlib_time_now (vm);
+  ikev2_ipsec_sa_snapshot_t *snapshot;
   vlib_counter_t counts;
+  uword *index;
+  f64 now;
 
-  /* Search for the SA and child SA */
-  vec_foreach (tkm, km->per_thread_data)
-  {
-    ikev2_sa_t *sa;
-    if (fchild)
-      break;
-    pool_foreach (sa, tkm->sas)  {
-      fchild = ikev2_sa_get_child(sa, ipsec_sa->spi, IKEV2_PROTOCOL_ESP, 1);
-      if (fchild)
-        {
-          fsa = sa;
-          break;
-        }
-      else
-      {
-          fchild = ikev2_sa_get_child(sa, ipsec_sa->spi, IKEV2_PROTOCOL_ESP, 0);
-          if (fchild)
-          {
-              fsa = sa;
-              break;
-          }
-      }
-    }
-  }
-  vlib_get_combined_counter (&ipsec_sa_counters,
-			     ipsec_sa->stat_index, &counts);
+  if (!p || child->is_expired)
+    return;
 
-  if (fsa && fsa->profile_index != ~0 && fsa->is_initiator)
-    p = pool_elt_at_index (km->profiles, fsa->profile_index);
+  index = hash_get (snapshot_by_id, sa_id);
+  if (!index)
+    return;
 
-  if (fchild && p)
-  {
-      if (!fchild->is_expired && counts.packets > IKEV2_MAX_PKTS_ONE_SA)
-      {
-	ikev2_log_warning ("IPsec SA spi %x packets %llu over %u, mark child "
-			   "SA expired for rekey", ipsec_sa->spi,
-			   (unsigned long long) counts.packets,
-			   IKEV2_MAX_PKTS_ONE_SA);
-	vlib_zero_combined_counter (&ipsec_sa_counters, ipsec_sa->stat_index);
-	if (0 == p->handover)
-	  p->handover = 10;
-	fchild->time_to_expiration = now;
-      }
-  }
-  if (fchild && p && p->lifetime_maxdata)
+  snapshot = vec_elt_at_index (snapshots, index[0]);
+  if (snapshot->spi != spi)
+    return;
+
+  vlib_get_combined_counter (&ipsec_sa_counters, snapshot->stat_index,
+			     &counts);
+  now = vlib_time_now (vm);
+
+  if (counts.packets > IKEV2_MAX_PKTS_ONE_SA)
     {
-      if (!fchild->is_expired && counts.bytes > p->lifetime_maxdata)
-	{
-	  ikev2_log_warning ("IPsec SA spi %x bytes %llu over lifetime_maxdata "
-			     "%llu, mark child SA expired for rekey",
-			     ipsec_sa->spi, (unsigned long long) counts.bytes,
-			     (unsigned long long) p->lifetime_maxdata);
-	  fchild->time_to_expiration = now;
-	}
+      ikev2_log_warning ("IPsec SA spi %x packets %llu over %u, mark child "
+			 "SA expired for rekey", spi,
+			 (unsigned long long) counts.packets,
+			 IKEV2_MAX_PKTS_ONE_SA);
+      vlib_zero_combined_counter (&ipsec_sa_counters, snapshot->stat_index);
+      if (0 == p->handover)
+	p->handover = 10;
+      child->time_to_expiration = now;
+    }
+
+  if (p->lifetime_maxdata && counts.bytes > p->lifetime_maxdata)
+    {
+      ikev2_log_warning ("IPsec SA spi %x bytes %llu over lifetime_maxdata "
+			 "%llu, mark child SA expired for rekey", spi,
+			 (unsigned long long) counts.bytes,
+			 (unsigned long long) p->lifetime_maxdata);
+      child->time_to_expiration = now;
     }
 }
 
@@ -5841,6 +5835,22 @@ ikev2_mngr_process_fn (vlib_main_t * vm, vlib_node_runtime_t * rt,
       vlib_process_wait_for_event_or_clock (vm, km->sleep_interval);
       vlib_process_get_events (vm, NULL);
 
+      ikev2_ipsec_sa_snapshot_t *snapshots = 0;
+      uword *snapshot_by_id = hash_create (0, sizeof (uword));
+      ipsec_sa_t *ipsec_sa;
+
+      pool_foreach (ipsec_sa, im->sa_pool)
+	{
+	  u32 snapshot_index = vec_len (snapshots);
+	  vec_add1 (snapshots, ((ikev2_ipsec_sa_snapshot_t) {
+	    .spi = ipsec_sa->spi,
+	    .stat_index = ipsec_sa->stat_index,
+	  }));
+	  hash_set (snapshot_by_id, ipsec_sa->id, snapshot_index);
+	}
+
+      vlib_worker_thread_barrier_sync (vm);
+
       /* process ike child sas */
       ikev2_main_per_thread_data_t *tkm;
       vec_foreach (tkm, km->per_thread_data)
@@ -5854,8 +5864,17 @@ ikev2_mngr_process_fn (vlib_main_t * vm, vlib_node_runtime_t * rt,
 
 	  if (sa->state == IKEV2_STATE_SA_INIT)
 	    {
-	      if (vec_len (sa->childs) > 0)
+	      int dead;
+
+	      if (sa->is_initiator)
+		dead = vec_len (sa->childs) > 0;
+	      else
+		dead = vlib_time_now (vm) > sa->liveness_period_check +
+		       (f64) km->liveness_period * km->liveness_max_retries;
+
+	      if (dead)
 		vec_add1 (to_be_deleted, sa - tkm->sas);
+	      continue;
 	    }
 	  else if (sa->state != IKEV2_STATE_AUTHENTICATED)
 	    continue;
@@ -5910,11 +5929,34 @@ ikev2_mngr_process_fn (vlib_main_t * vm, vlib_node_runtime_t * rt,
       }
 
       /* process ipsec sas */
-      ipsec_sa_t *sa;
-      pool_foreach (sa, im->sa_pool)
-      {
-	ikev2_mngr_process_ipsec_sa (sa);
-      }
+      vec_foreach (tkm, km->per_thread_data)
+	{
+	  ikev2_sa_t *sa;
+	  pool_foreach (sa, tkm->sas)
+	    {
+	      if (!sa->is_initiator || sa->profile_index == ~0 ||
+		  sa->state != IKEV2_STATE_AUTHENTICATED)
+		continue;
+
+	      p = pool_elt_at_index (km->profiles, sa->profile_index);
+	      vec_foreach (c, sa->childs)
+		{
+		  if (c->r_proposals)
+		    ikev2_mngr_process_ipsec_sa (
+		      c, p, c->local_sa_id, c->r_proposals->spi, snapshots,
+		      snapshot_by_id);
+		  if (c->i_proposals)
+		    ikev2_mngr_process_ipsec_sa (
+		      c, p, c->remote_sa_id, c->i_proposals->spi, snapshots,
+		      snapshot_by_id);
+		}
+	    }
+	}
+
+      vlib_worker_thread_barrier_release (vm);
+
+      hash_free (snapshot_by_id);
+      vec_free (snapshots);
 
       ikev2_process_pending_sa_init (vm, km);
     }
