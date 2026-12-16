@@ -338,6 +338,7 @@ hqos_sched_subport_config_qsize(hqos_sched_subport *subport)
     subport->qsize_sum = subport->qsize_add[i - 1] + subport->qsize[HQOS_SCHED_TRAFFIC_CLASS_BE];
 }
 
+#ifdef HQOS_SCHED_DEBUG
 static void
 hqos_sched_port_log_pipe_profile(hqos_sched_subport *subport, u32 i)
 {
@@ -366,7 +367,9 @@ hqos_sched_port_log_pipe_profile(hqos_sched_subport *subport, u32 i)
                  p->wrr_cost[0], p->wrr_cost[1], p->wrr_cost[2], p->wrr_cost[3],
                  p->wrr_cost[4], p->wrr_cost[5], p->wrr_cost[6], p->wrr_cost[7]);
 }
+#endif
 
+#ifdef HQOS_SCHED_DEBUG
 static void
 hqos_sched_port_log_subport_profile(hqos_sched_port *port, u32 i)
 {
@@ -388,6 +391,7 @@ hqos_sched_port_log_subport_profile(hqos_sched_port *port, u32 i)
                  p->tc_credits_per_period[4], p->tc_credits_per_period[5], p->tc_credits_per_period[6], p->tc_credits_per_period[7],
                  p->tc_credits_per_period[8]);
 }
+#endif
 
 static void
 hqos_sched_pipe_profile_convert(hqos_sched_subport *subport,
@@ -511,7 +515,9 @@ hqos_sched_subport_config_pipe_profile_table(hqos_sched_subport *subport,
         hqos_sched_pipe_profile *dst = subport->pipe_profiles + i;
 
         hqos_sched_pipe_profile_convert(subport, src, dst, rate);
+#ifdef HQOS_SCHED_DEBUG
         hqos_sched_port_log_pipe_profile(subport, i);
+#endif
     }
 
     subport->pipe_tc_be_rate_max = 0;
@@ -536,7 +542,9 @@ hqos_sched_port_config_subport_profile_table(hqos_sched_port *port,
         hqos_sched_subport_profile *dst = port->subport_profiles + i;
 
         hqos_sched_subport_profile_convert(src, dst, rate);
+#ifdef HQOS_SCHED_DEBUG
         hqos_sched_port_log_subport_profile(port, i);
+#endif
     }
 }
 
@@ -824,7 +832,9 @@ hqos_sched_port_subport_profile_add(hqos_sched_port *port,
     *subport_profile_id = port->n_subport_profiles;
     port->n_subport_profiles++;
 
+#ifdef HQOS_SCHED_DEBUG
     hqos_sched_port_log_subport_profile(port, *subport_profile_id);
+#endif
 
     return 0;
 }
@@ -864,7 +874,9 @@ hqos_sched_port_subport_profile_update(hqos_sched_port *port,
 
     hqos_sched_subport_profile_convert(params, dst, port->rate);
 
+#ifdef HQOS_SCHED_DEBUG
     hqos_sched_port_log_subport_profile(port, subport_profile_id);
+#endif
 
     return 0;
 }
@@ -924,7 +936,9 @@ hqos_sched_subport_pipe_profile_add(hqos_sched_port *port,
     }
 
 
+#ifdef HQOS_SCHED_DEBUG
     hqos_sched_port_log_pipe_profile(s, *pipe_profile_id);
+#endif
 
     return 0;
 }
@@ -980,7 +994,9 @@ hqos_sched_subport_pipe_profile_update(hqos_sched_port *port,
         s->tc_ov_wm = s->tc_ov_wm_max;
     }
 
+#ifdef HQOS_SCHED_DEBUG
     hqos_sched_port_log_pipe_profile(s, pipe_profile_id);
+#endif
 
     return 0;
 }
@@ -1170,7 +1186,9 @@ hqos_sched_subport_config(hqos_sched_port *port,
 
     }
 
+#ifdef HQOS_SCHED_DEBUG
     hqos_sched_port_log_subport_profile(port, subport_profile_id);
+#endif
 
     return 0;
 
