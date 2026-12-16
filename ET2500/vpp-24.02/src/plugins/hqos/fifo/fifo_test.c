@@ -30,8 +30,8 @@ test_hqos_fifo_command_fn (vlib_main_t *vm, unformat_input_t *input,
 {
   hqos_test_fifo_t test;
   hqos_fifo_t *f = &test.fifo;
-  u64 initial[4] = { 0x10, 0x11, 0x12, 0x13 };
-  u64 candidates[8] = { 0x20, 0x21, 0x22, 0x23,
+  static const u64 initial[4] = { 0x10, 0x11, 0x12, 0x13 };
+  static const u64 candidates[8] = { 0x20, 0x21, 0x22, 0x23,
                         0x24, 0x25, 0x26, 0x27 };
   u64 output[8] = { 0 };
   u32 i;

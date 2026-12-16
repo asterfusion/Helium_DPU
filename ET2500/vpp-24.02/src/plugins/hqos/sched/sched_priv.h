@@ -147,10 +147,11 @@ hqos_sched_subport_free(hqos_sched_port *port, hqos_sched_subport *subport)
         if (qsize != 0) {
             hqos_sched_queue *queue = subport->queue + qindex;
             u16 qr = queue->qr & (qsize - 1);
-            u16 qw = queue->qw & (qsize - 1);
+            u16 pending = (u16) (queue->qw - queue->qr);
+            u32 i;
 
-            for (; qr != qw; qr = (qr + 1) & (qsize - 1))
-                vlib_buffer_free_one(vm, bufs[qr]);
+            for (i = 0; i < pending; i++)
+                vlib_buffer_free_one(vm, bufs[(qr + i) & (qsize - 1)]);
         }
     }
 

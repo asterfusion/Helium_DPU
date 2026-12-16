@@ -947,7 +947,7 @@ hqos_sched_subport_pipe_profile_update(hqos_sched_port *port,
     }
 
     /* Subport id not exceeds the max limit */
-    if (subport_id > port->n_subports_per_port) {
+    if (subport_id >= port->n_subports_per_port) {
         clib_warning("%s: Incorrect value for subport id", __func__);
         return -EINVAL;
     }

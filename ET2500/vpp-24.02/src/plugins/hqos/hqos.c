@@ -426,7 +426,7 @@ int hqos_user_update_queue_mode(u32 user_id, u32 tc_queue_id, bool is_dwrr, u8 w
     if (pool_is_free_index(hm->user_pool, user_id))
     {
         clib_warning ("%s :current hqos user id is free", __FUNCTION__);
-        return 0;
+        return VNET_API_ERROR_INVALID_ARGUMENT;
     }
 
     if (tc_queue_id >= HQOS_SCHED_BE_QUEUES_PER_PIPE)

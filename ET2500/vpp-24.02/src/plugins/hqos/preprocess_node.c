@@ -196,8 +196,6 @@ hqos_classification_proc (vlib_main_t *vm, vlib_node_runtime_t *node,
                     tc = hqos_qos_map64_get (user->dscp_to_tc, qos_bit) & HQOS_TC_MASK;
                 else if (user_group->dscp_to_tc)
                     tc = hqos_qos_map64_get (user_group->dscp_to_tc, qos_bit) & HQOS_TC_MASK;
-                else
-                    tc = 0;
 
                 if (user->dscp_to_color)
                     color = hqos_qos_map64_get (user->dscp_to_color, qos_bit);
@@ -213,8 +211,6 @@ hqos_classification_proc (vlib_main_t *vm, vlib_node_runtime_t *node,
                     tc = hqos_qos_map8_get (user->dot1p_to_tc, qos_bit) & HQOS_TC_MASK;
                 else if (user_group->dot1p_to_tc)
                     tc = hqos_qos_map8_get (user_group->dot1p_to_tc, qos_bit) & HQOS_TC_MASK;
-                else
-                    tc = 0;
 
                 if (user->dot1p_to_color)
                     color = hqos_qos_map8_get (user->dot1p_to_color, qos_bit);
@@ -230,8 +226,6 @@ hqos_classification_proc (vlib_main_t *vm, vlib_node_runtime_t *node,
                     tc = hqos_qos_map8_get (user->mpls_exp_to_tc, qos_bit) & HQOS_TC_MASK;
                 else if (user_group->mpls_exp_to_tc)
                     tc = hqos_qos_map8_get (user_group->mpls_exp_to_tc, qos_bit) & HQOS_TC_MASK;
-                else
-                    tc = 0;
 
                 if (user->mpls_exp_to_color)
                     color = hqos_qos_map8_get (user->mpls_exp_to_color, qos_bit);

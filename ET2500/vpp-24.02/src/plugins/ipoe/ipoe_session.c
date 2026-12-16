@@ -482,14 +482,26 @@ ipoe_session_add_batch (
       uword *p;
       u8 added = 0;
       u8 existed;
+      u32 effective_egress_policer_index;
+      u32 effective_hqos_user_id;
 
       p = hash_get (im->session_by_index, (uword) entries[i].external_index);
       existed = p != NULL;
+      effective_egress_policer_index = entries[i].egress_policer_index;
+      effective_hqos_user_id = entries[i].hqos_user_id;
+      if (existed)
+	{
+	  session = pool_elt_at_index (im->sessions, p[0]);
+	  if (effective_egress_policer_index == ~0u)
+	    effective_egress_policer_index = session->downstream_policer_index;
+	  if (effective_hqos_user_id == ~0u)
+	    effective_hqos_user_id = session->hqos_user_id;
+	}
       result->external_index = entries[i].external_index;
       result->generation = entries[i].generation;
       result->counter_index = ~0;
-      if ((entries[i].egress_policer_index != ~0u &&
-	   entries[i].hqos_user_id != ~0u) ||
+      if ((effective_egress_policer_index != ~0u &&
+	   effective_hqos_user_id != ~0u) ||
 	  (entries[i].ingress_policer_index != ~0u &&
 	   pool_is_free_index (pm->policers, entries[i].ingress_policer_index)) ||
 	  (entries[i].egress_policer_index != ~0u &&
@@ -506,10 +518,6 @@ ipoe_session_add_batch (
         entries[i].lease_expiry, &entries[i].qinq);
       added = result->retval == IPOE_OK;
 
-      if (result->retval == IPOE_OK &&
-	  entries[i].egress_policer_index != ~0u &&
-	  entries[i].hqos_user_id != ~0u)
-	result->retval = IPOE_ERROR_INVALID_VALUE;
       if (result->retval == IPOE_OK &&
 	  (entries[i].ingress_policer_index != ~0u ||
 	   entries[i].egress_policer_index != ~0u))
