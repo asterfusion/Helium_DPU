@@ -230,6 +230,55 @@ vl_api_lcp_pppoe_stats_query_batch_t_handler (
     vlib_worker_thread_barrier_release (vm);
 }
 
+static void
+vl_api_lcp_pppoe_qos_batch_t_handler (
+  vl_api_lcp_pppoe_qos_batch_t *mp)
+{
+  vl_api_lcp_pppoe_qos_batch_reply_t *rmp;
+  u32 count = ntohl (mp->count);
+  i32 *item_errors = NULL;
+  int rv = 0;
+
+  if (count > 0)
+    vec_validate_init_empty (item_errors, count - 1, 0);
+
+  for (u32 i = 0; i < count; i++)
+    {
+      vl_api_lcp_pppoe_qos_entry_t *e = &mp->entries[i];
+      u32 sw_if_index = ntohl (e->sw_if_index);
+      u32 binding_index = ntohl (e->binding_index);
+
+      if (!vnet_sw_if_index_is_api_valid (sw_if_index))
+        item_errors[i] = VNET_API_ERROR_INVALID_SW_IF_INDEX;
+      else if (e->direction == 0)
+        item_errors[i] = lcp_pppoe_policer_input_set (
+          sw_if_index, binding_index, e->apply);
+      else if (e->direction == 1)
+        item_errors[i] = lcp_pppoe_policer_output_set (
+          sw_if_index, binding_index, e->apply);
+      else if (e->direction == 2)
+        item_errors[i] = lcp_pppoe_hqos_user_set (
+          sw_if_index, binding_index, e->apply);
+      else
+        item_errors[i] = VNET_API_ERROR_INVALID_VALUE;
+
+      if (item_errors[i] != 0 && rv == 0)
+        rv = item_errors[i];
+    }
+
+  /* *INDENT-OFF* */
+  REPLY_MACRO3 (VL_API_LCP_PPPOE_QOS_BATCH_REPLY,
+                count * sizeof (vl_api_lcp_pppoe_qos_result_t),
+  ({
+    rmp->count = htonl (count);
+    for (u32 i = 0; i < count; i++)
+      rmp->results[i].retval = htonl (item_errors[i]);
+  }));
+  /* *INDENT-ON* */
+
+  vec_free (item_errors);
+}
+
 static int
 lcp_pppoe_bulk_qos_apply (u32 sw_if_index,
                           const vl_api_lcp_pppoe_session_v2_entry_t *entry)

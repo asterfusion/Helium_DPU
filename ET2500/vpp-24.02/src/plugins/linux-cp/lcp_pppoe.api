@@ -68,6 +68,35 @@ autoreply define lcp_pppoe_hqos_user
   bool enable;
 };
 
+typedef lcp_pppoe_qos_entry
+{
+  vl_api_interface_index_t sw_if_index;
+  u8 direction;
+  u32 binding_index;
+  bool apply;
+};
+
+typedef lcp_pppoe_qos_result
+{
+  i32 retval;
+};
+
+define lcp_pppoe_qos_batch
+{
+  u32 client_index;
+  u32 context;
+  u32 count;
+  vl_api_lcp_pppoe_qos_entry_t entries[count];
+};
+
+define lcp_pppoe_qos_batch_reply
+{
+  u32 context;
+  i32 retval;
+  u32 count;
+  vl_api_lcp_pppoe_qos_result_t results[count];
+};
+
 typedef lcp_pppoe_stats_result
 {
   i32 retval;
