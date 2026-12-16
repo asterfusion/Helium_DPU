@@ -122,6 +122,77 @@ policer_set_configuration (qos_pol_cfg_params_st *cfg,
 }
 
 static void
+vl_api_policer_bulk_add_del_t_handler (vl_api_policer_bulk_add_del_t *mp)
+{
+  vlib_main_t *vm = vlib_get_main ();
+  vnet_policer_main_t *pm = &vnet_policer_main;
+  vl_api_policer_bulk_add_del_reply_t *rmp;
+  vl_api_policer_bulk_result_t *results = NULL;
+  u32 count = ntohl (mp->count);
+  int rv = 0;
+  u32 i;
+
+  if (count == 0 || count > 128)
+    {
+      rv = VNET_API_ERROR_INVALID_VALUE;
+      count = 0;
+    }
+  else
+    {
+      results = clib_mem_alloc (count * sizeof (*results));
+      clib_memset (results, 0, count * sizeof (*results));
+
+      for (i = 0; i < count; i++)
+	{
+	  vl_api_policer_bulk_entry_t *entry = &mp->entries[i];
+	  qos_pol_cfg_params_st cfg;
+	  char name[sizeof (entry->name) + 1];
+	  u32 policer_index = ~0;
+	  int item_rv = 0;
+
+	  clib_memcpy (name, entry->name, sizeof (entry->name));
+	  name[sizeof (entry->name)] = 0;
+	  if (entry->is_add)
+	    {
+	      policer_set_configuration (&cfg, &entry->infos);
+	      item_rv = policer_add (vm, (u8 *) name, &cfg, &policer_index);
+	    }
+	  else
+	    {
+	      uword *p = hash_get_mem (pm->policer_index_by_name, name);
+	      item_rv = VNET_API_ERROR_NO_SUCH_ENTRY;
+	      if (p != NULL)
+		{
+		  policer_index = p[0];
+		  item_rv = policer_del (vm, policer_index);
+		}
+	    }
+
+	  results[i].retval = htonl (item_rv);
+	  results[i].policer_index = item_rv == 0 ? htonl (policer_index) : ~0;
+	  if (item_rv != 0 && rv == 0)
+	    rv = item_rv;
+	}
+    }
+
+  /* *INDENT-OFF* */
+  REPLY_MACRO3 (VL_API_POLICER_BULK_ADD_DEL_REPLY,
+		count * sizeof (vl_api_policer_bulk_result_t),
+  ({
+    rmp->count = htonl (count);
+    for (i = 0; i < count; i++)
+      {
+	rmp->results[i].retval = results[i].retval;
+	rmp->results[i].policer_index = results[i].policer_index;
+      }
+  }));
+  /* *INDENT-ON* */
+
+  if (results)
+    clib_mem_free (results);
+}
+
+static void
 vl_api_policer_add_t_handler (vl_api_policer_add_t *mp)
 {
   vlib_main_t *vm = vlib_get_main ();

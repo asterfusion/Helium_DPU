@@ -438,6 +438,7 @@ extern int lcp_pppoe_session_add_bulk(u8 *server_mac, u16 ppp_session_id,
 				      ip46_address_t *client_ip6,
 				      u32 client_table_id6,
 				      const lcp_pppoe_qinq_t *qinq);
+extern int lcp_pppoe_session_activate(u32 sw_if_index);
 extern int lcp_pppoe_update_client_ip4(u32 sw_if_index,
 				       const ip46_address_t *client_ip,
 				       u32 client_table_id, u8 is_add);
@@ -450,6 +451,8 @@ extern int lcp_pppoe_policer_input_set(u32 sw_if_index, u32 policer_index,
 extern int lcp_pppoe_policer_output_set(u32 sw_if_index, u32 policer_index,
 					bool apply);
 extern int lcp_pppoe_hqos_user_set(u32 sw_if_index, u32 user_id, bool enable);
+extern int lcp_pppoe_session_clear_qos(u8 *server_mac, u16 ppp_session_id,
+                                       u32 encap_sw_if_index);
 extern int lcp_pppoe_hw_if_create_one (u32 *hw_if_index_out);
 extern int lcp_pppoe_hw_if_pool_ensure (u32 target, u32 batch);
 extern bool lcp_pppoe_session_get_carrier (u32 session_sw_if_index,

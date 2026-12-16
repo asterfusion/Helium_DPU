@@ -74,6 +74,47 @@ lcp_pppoe_hqos_user_set (u32 sw_if_index, u32 user_id, bool enable)
 }
 
 static_always_inline void
+lcp_pppoe_session_key_carrier (vnet_main_t *vnm, u32 encap_sw_if_index,
+                               u32 *key_sw_if_index, u16 *key_vlan_id);
+
+int
+lcp_pppoe_session_clear_qos (u8 *server_mac, u16 ppp_session_id,
+                             u32 encap_sw_if_index)
+{
+  pppoe_main_t *pem = &pppoe_main;
+  pppoe_entry_key_t cached_key;
+  pppoe_entry_result_t cached_result;
+  pppoe_entry_key_t key;
+  pppoe_entry_result_t result;
+  pppoe_session_t *session;
+  u32 bucket;
+  u32 encap_key_sw_if_index;
+  u16 encap_vlan_id = 0;
+  int rv;
+
+  cached_key.raw[0] = ~0;
+  cached_key.raw[1] = ~0;
+  cached_result.raw = ~0;
+  lcp_pppoe_session_key_carrier (pem->vnet_main, encap_sw_if_index,
+                                 &encap_key_sw_if_index, &encap_vlan_id);
+  pppoe_lookup_1 (&pem->session_table, &cached_key, &cached_result,
+                  server_mac, clib_host_to_net_u16 (ppp_session_id),
+                  encap_key_sw_if_index, encap_vlan_id,
+                  &key, &bucket, &result);
+  if (result.fields.session_index == ~0)
+    return VNET_API_ERROR_NO_SUCH_ENTRY;
+
+  session = pool_elt_at_index (pem->sessions, result.fields.session_index);
+  rv = lcp_pppoe_policer_input_set (session->sw_if_index, 0, false);
+  if (rv)
+    return rv;
+  rv = lcp_pppoe_policer_output_set (session->sw_if_index, 0, false);
+  if (rv)
+    return rv;
+  return lcp_pppoe_hqos_user_set (session->sw_if_index, 0, false);
+}
+
+static_always_inline void
 pppoe_session_set_lcp_magic (pppoe_session_t *t, u32 lcp_magic)
 {
   if (lcp_magic != 0)
@@ -1076,6 +1117,39 @@ int lcp_pppoe_session_add(u8 *server_mac, u16 ppp_session_id, u32 encap_sw_if_in
   return 0;
 }
 
+int
+lcp_pppoe_session_activate (u32 sw_if_index)
+{
+  pppoe_main_t *pem = &pppoe_main;
+  vnet_main_t *vnm = pem->vnet_main;
+  u32 session_index = ~0;
+
+  if (sw_if_index < vec_len (pem->session_index_by_sw_if_index))
+    session_index = pem->session_index_by_sw_if_index[sw_if_index];
+  if (session_index == ~0 || pool_is_free_index (pem->sessions, session_index))
+    return VNET_API_ERROR_NO_SUCH_ENTRY;
+
+  pppoe_session_t *t = pool_elt_at_index (pem->sessions, session_index);
+  if (t->client_ip.ip4.as_u32 != 0 && !t->client_route_valid)
+    {
+      lcp_pppoe_client_route_add_del (FIB_PROTOCOL_IP4, t->decap_fib_index,
+                                      &t->client_ip, 32, sw_if_index, 1);
+      t->client_route_valid = (t->decap_fib_index != ~0);
+    }
+  if (!ip6_address_is_zero (&t->client_ip6.ip6) && !t->client_route_valid6)
+    {
+      lcp_pppoe_client_route_add_del (FIB_PROTOCOL_IP6, t->decap_fib_index6,
+                                      &t->client_ip6, 128, sw_if_index, 1);
+      t->client_route_valid6 = (t->decap_fib_index6 != ~0);
+    }
+
+  vnet_sw_interface_t *si = vnet_get_sw_interface (vnm, sw_if_index);
+  si->flags &= ~VNET_SW_INTERFACE_FLAG_HIDDEN;
+  vnet_sw_interface_set_flags (vnm, sw_if_index,
+                               VNET_SW_INTERFACE_FLAG_ADMIN_UP);
+  return 0;
+}
+
 /* Like lcp_pppoe_session_add() but adds an 'is_new_if' output so the bulk
  * handler can defer lcp_pppoe_setup_new_if_features() to after the loop,
  * eliminating per-session feature-arc lock acquisitions. */
@@ -1176,31 +1250,16 @@ lcp_pppoe_session_add_bulk (u8 *server_mac, u16 ppp_session_id,
       if (is_recycled)
 	lcp_pppoe_refresh_adjs (vnm, sw_if_index);
 
-      vnet_sw_interface_t *si = vnet_get_sw_interface (vnm, sw_if_index);
-      si->flags &= ~VNET_SW_INTERFACE_FLAG_HIDDEN;
-      vnet_sw_interface_set_flags (vnm, sw_if_index,
-				   VNET_SW_INTERFACE_FLAG_ADMIN_UP);
-      /* l3_output_node already set during warm pool create or cold create. */
-
       if (client_ip4 != 0)
 	{
 	  t->client_ip.ip4.as_u32 = client_ip4;
 	  t->decap_fib_index = fib_table_find (FIB_PROTOCOL_IP4, client_table_id);
-	  lcp_pppoe_client_route_add_del (FIB_PROTOCOL_IP4, t->decap_fib_index,
-					  &t->client_ip, 32, sw_if_index,
-					  1 /* add */);
-	  t->client_route_valid = (t->decap_fib_index != ~0);
 	}
 
-      /* Scheme A, IPv6 half (dual-stack v1.1.0): see lcp_pppoe_session_add(). */
       if (client_ip6 && !ip6_address_is_zero (&client_ip6->ip6))
 	{
 	  t->client_ip6 = *client_ip6;
 	  t->decap_fib_index6 = fib_table_find (FIB_PROTOCOL_IP6, client_table_id6);
-	  lcp_pppoe_client_route_add_del (FIB_PROTOCOL_IP6, t->decap_fib_index6,
-					  &t->client_ip6, 128, sw_if_index,
-					  1 /* add */);
-	  t->client_route_valid6 = (t->decap_fib_index6 != ~0);
 	}
     }
   else

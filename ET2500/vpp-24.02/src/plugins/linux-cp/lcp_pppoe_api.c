@@ -230,6 +230,32 @@ vl_api_lcp_pppoe_stats_query_batch_t_handler (
     vlib_worker_thread_barrier_release (vm);
 }
 
+static int
+lcp_pppoe_bulk_qos_apply (u32 sw_if_index,
+                          const vl_api_lcp_pppoe_session_v2_entry_t *entry)
+{
+  u32 ingress = ntohl (entry->ingress_policer_index);
+  u32 egress = ntohl (entry->egress_policer_index);
+  u32 hqos_user = ntohl (entry->hqos_user_id);
+  int rv;
+
+  if (ingress != ~0)
+    {
+      rv = lcp_pppoe_policer_input_set (sw_if_index, ingress, true);
+      if (rv)
+        return rv;
+    }
+  if (egress != ~0)
+    {
+      rv = lcp_pppoe_policer_output_set (sw_if_index, egress, true);
+      if (rv)
+        return rv;
+    }
+  if (hqos_user != ~0)
+    return lcp_pppoe_hqos_user_set (sw_if_index, hqos_user, true);
+  return 0;
+}
+
 static void
 vl_api_lcp_pppoe_bulk_add_del_sessions_t_handler (
   vl_api_lcp_pppoe_bulk_add_del_sessions_t *mp)
@@ -238,9 +264,6 @@ vl_api_lcp_pppoe_bulk_add_del_sessions_t_handler (
   u32 count = ntohl (mp->count);
   u32 *sw_if_indices = NULL;
   u8 (*sw_if_names)[16] = NULL;
-  /* Collect sw_if_indices of brand-new (not reused) interfaces so we can
-   * apply the 12 feature calls in a single batch after all sessions are
-   * created, rather than interleaving them with each session add. */
   u32 *new_if_sw_indices = NULL;
   int rv = 0, i;
 
@@ -259,13 +282,111 @@ vl_api_lcp_pppoe_bulk_add_del_sessions_t_handler (
       u8 server_mac[6];
       u32 sw_if_index = ~0;
       u8 is_new_if = 0;
-      int err;
+      int err = 0;
+
+      if (!vnet_sw_if_index_is_api_valid (encap_sw_if_index))
+        {
+          sw_if_indices[i] = ~0;
+          if (rv == 0)
+            rv = VNET_API_ERROR_INVALID_SW_IF_INDEX;
+          continue;
+        }
+
+      clib_memcpy (server_mac, e->server_mac, 6);
+      u32 client_ip4 = 0;
+      u32 client_table_id = ntohl (e->client_table_id);
+      clib_memcpy (&client_ip4, e->client_ip, 4);
+      ip46_address_t client_ip6;
+      u32 client_table_id6 = ntohl (e->client_table_id6);
+      clib_memset (&client_ip6, 0, sizeof (client_ip6));
+      clib_memcpy (&client_ip6.ip6, e->client_ip6, 16);
+      lcp_pppoe_qinq_t qinq = {
+        .has_qinq = e->has_qinq,
+        .parent_sw_if_index = ntohl (e->parent_sw_if_index),
+        .outer_tpid = ntohs (e->outer_tpid),
+        .outer_vlan = ntohs (e->outer_vlan),
+        .inner_tpid = ntohs (e->inner_tpid),
+        .inner_vlan = ntohs (e->inner_vlan),
+      };
+      err = lcp_pppoe_session_add_bulk (
+        server_mac, ppp_session_id, encap_sw_if_index, &sw_if_index,
+        sw_if_names[i], e->is_add, &is_new_if, ntohl (e->lcp_magic),
+        client_ip4, client_table_id, &client_ip6, client_table_id6,
+        qinq.has_qinq ? &qinq : NULL);
+      if (err == 0 && e->is_add)
+        err = lcp_pppoe_session_activate (sw_if_index);
+      sw_if_indices[i] = err == 0 ? sw_if_index : (u32) ~0;
+      if (err != 0 && rv == 0)
+        rv = err;
+      if (err == 0 && is_new_if && e->is_add)
+        vec_add1 (new_if_sw_indices, sw_if_index);
+    }
+
+  {
+    u32 j;
+    vec_foreach_index (j, new_if_sw_indices)
+      lcp_pppoe_setup_new_if_features (new_if_sw_indices[j]);
+    vec_free (new_if_sw_indices);
+  }
+
+  /* *INDENT-OFF* */
+  REPLY_MACRO3 (VL_API_LCP_PPPOE_BULK_ADD_DEL_SESSIONS_REPLY,
+                count * sizeof (vl_api_lcp_pppoe_session_result_t),
+  ({
+    rmp->count = htonl (count);
+    for (i = 0; i < (int) count; i++)
+      {
+        rmp->results[i].sw_if_index = htonl (sw_if_indices[i]);
+        clib_memcpy (rmp->results[i].sw_if_name, sw_if_names[i], 16);
+      }
+  }));
+  /* *INDENT-ON* */
+
+  if (sw_if_names)
+    clib_mem_free (sw_if_names);
+  vec_free (sw_if_indices);
+}
+
+static void
+vl_api_lcp_pppoe_bulk_add_del_sessions_v2_t_handler (
+  vl_api_lcp_pppoe_bulk_add_del_sessions_v2_t *mp)
+{
+  vl_api_lcp_pppoe_bulk_add_del_sessions_v2_reply_t *rmp;
+  u32 count = ntohl (mp->count);
+  u32 *sw_if_indices = NULL;
+  i32 *item_errors = NULL;
+  u8 (*sw_if_names)[16] = NULL;
+  /* Collect sw_if_indices of brand-new (not reused) interfaces so we can
+   * apply the 12 feature calls in a single batch after all sessions are
+   * created, rather than interleaving them with each session add. */
+  u32 *new_if_sw_indices = NULL;
+  int rv = 0, i;
+
+  if (count > 0)
+    {
+      vec_validate_init_empty (sw_if_indices, count - 1, (u32) ~0);
+      vec_validate_init_empty (item_errors, count - 1, 0);
+      sw_if_names = clib_mem_alloc (count * 16);
+      clib_memset (sw_if_names, 0, count * 16);
+    }
+
+  for (i = 0; i < (int) count; i++)
+    {
+      vl_api_lcp_pppoe_session_v2_entry_t *e = &mp->entries[i];
+      u32 encap_sw_if_index = ntohl (e->encap_sw_if_index);
+      u16 ppp_session_id = ntohs (e->session_id);
+      u8 server_mac[6];
+      u32 sw_if_index = ~0;
+      u8 is_new_if = 0;
+      u8 session_retained = 0;
+      int err = 0;
 
       if (!vnet_sw_if_index_is_api_valid (encap_sw_if_index))
 	{
 	  sw_if_indices[i] = ~0;
+	  item_errors[i] = VNET_API_ERROR_INVALID_SW_IF_INDEX;
 	  if (rv == 0)
-	    rv = VNET_API_ERROR_INVALID_SW_IF_INDEX;
+	    rv = item_errors[i];
 	  continue;
 	}
 
@@ -287,14 +408,62 @@ vl_api_lcp_pppoe_bulk_add_del_sessions_t_handler (
 	.inner_tpid = ntohs (e->inner_tpid),
 	.inner_vlan = ntohs (e->inner_vlan),
       };
-      err = lcp_pppoe_session_add_bulk (server_mac, ppp_session_id,
-					encap_sw_if_index, &sw_if_index,
-					sw_if_names[i], e->is_add,
-					&is_new_if, ntohl (e->lcp_magic),
-					client_ip4, client_table_id,
-					&client_ip6, client_table_id6,
-					qinq.has_qinq ? &qinq : NULL);
-      sw_if_indices[i] = (err == 0) ? sw_if_index : (u32) ~0;
+      if (e->is_add && ntohl (e->egress_policer_index) != ~0 &&
+          ntohl (e->hqos_user_id) != ~0)
+        err = VNET_API_ERROR_INVALID_VALUE;
+      else
+        {
+          if (!e->is_add)
+            err = lcp_pppoe_session_clear_qos (server_mac, ppp_session_id,
+                                               encap_sw_if_index);
+          if (err == 0)
+            err = lcp_pppoe_session_add_bulk (server_mac, ppp_session_id,
+                                              encap_sw_if_index, &sw_if_index,
+                                              sw_if_names[i], e->is_add,
+                                              &is_new_if, ntohl (e->lcp_magic),
+                                              client_ip4, client_table_id,
+                                              &client_ip6, client_table_id6,
+                                              qinq.has_qinq ? &qinq : NULL);
+          if (err == 0 && e->is_add)
+            {
+              err = lcp_pppoe_bulk_qos_apply (sw_if_index, e);
+              if (err == 0)
+                err = lcp_pppoe_session_activate (sw_if_index);
+              if (err != 0)
+                {
+                  u8 rollback_name[16] = {};
+                  u32 rollback_sw_if_index = ~0;
+                  int clear_rv = lcp_pppoe_session_clear_qos (
+                    server_mac, ppp_session_id, encap_sw_if_index);
+                  int delete_rv = 0;
+                  if (clear_rv != 0)
+                    clib_warning (
+                      "PPPoE QoS cleanup failed: session=%u clear=%d create=%d",
+                      ppp_session_id, clear_rv, err);
+                  else
+                    {
+                      delete_rv = lcp_pppoe_session_add_bulk (
+                        server_mac, ppp_session_id, encap_sw_if_index,
+                        &rollback_sw_if_index, rollback_name, false, &is_new_if,
+                        0, 0, 0, &client_ip6, 0, NULL);
+                      if (delete_rv != 0)
+                        clib_warning (
+                          "PPPoE failed-session delete failed: session=%u delete=%d create=%d",
+                          ppp_session_id, delete_rv, err);
+                    }
+                  if (clear_rv != 0 || delete_rv != 0)
+                    session_retained = 1;
+                  else
+                    {
+                      sw_if_index = ~0;
+                      sw_if_names[i][0] = '\0';
+                    }
+                }
+            }
+        }
+      sw_if_indices[i] = (err == 0 || session_retained) ?
+        sw_if_index : (u32) ~0;
+      item_errors[i] = err;
       if (err != 0 && rv == 0)
 	rv = err;
 
@@ -314,12 +483,13 @@ vl_api_lcp_pppoe_bulk_add_del_sessions_t_handler (
   }
 
   /* *INDENT-OFF* */
-  REPLY_MACRO3 (VL_API_LCP_PPPOE_BULK_ADD_DEL_SESSIONS_REPLY,
-		count * sizeof (vl_api_lcp_pppoe_session_result_t),
+  REPLY_MACRO3 (VL_API_LCP_PPPOE_BULK_ADD_DEL_SESSIONS_V2_REPLY,
+		count * sizeof (vl_api_lcp_pppoe_session_v2_result_t),
   ({
     rmp->count = htonl (count);
     for (i = 0; i < (int) count; i++)
       {
+	rmp->results[i].retval = htonl (item_errors[i]);
 	rmp->results[i].sw_if_index = htonl (sw_if_indices[i]);
 	clib_memcpy (rmp->results[i].sw_if_name,
 		     sw_if_names[i], 16);
@@ -329,6 +499,7 @@ vl_api_lcp_pppoe_bulk_add_del_sessions_t_handler (
 
   if (sw_if_names)
     clib_mem_free (sw_if_names);
+  vec_free (item_errors);
   vec_free (sw_if_indices);
 }
 

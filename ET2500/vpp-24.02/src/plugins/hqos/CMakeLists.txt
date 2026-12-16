@@ -8,6 +8,7 @@ add_vpp_plugin(hqos
   sched/sched.c
 
   fifo/fifo.c
+  fifo/fifo_test.c
 
   preprocess_node.c
   process_node.c

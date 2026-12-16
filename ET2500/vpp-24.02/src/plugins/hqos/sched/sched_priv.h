@@ -172,12 +172,9 @@ hqos_sched_port_qindex(hqos_sched_port *port,
 static_always_inline void
 hqos_sched_port_update_subport_stats(hqos_sched_port *port,
                                      hqos_sched_subport *subport,
-                                     u32 qindex,
-                                     vlib_buffer_t *pkt)
+                                     u32 qindex, u32 pkt_len)
 {
-    vlib_main_t *vm = hqos_vlib_get_main ();
     u32 tc_index = hqos_sched_port_pipe_tc(port, qindex);
-    u32 pkt_len = vlib_buffer_length_in_chain(vm, pkt);
 
     subport->stats.n_pkts_tc[tc_index] += 1;
     subport->stats.n_bytes_tc[tc_index] += pkt_len;
@@ -186,13 +183,10 @@ hqos_sched_port_update_subport_stats(hqos_sched_port *port,
 static_always_inline void
 hqos_sched_port_update_subport_stats_on_drop(hqos_sched_port *port,
                                              hqos_sched_subport *subport,
-                                             u32 qindex,
-                                             vlib_buffer_t *pkt,
+                                             u32 qindex, u32 pkt_len,
                                              u32 n_pkts_cman_dropped)
 {
-    vlib_main_t *vm = hqos_vlib_get_main ();
     u32 tc_index = hqos_sched_port_pipe_tc(port, qindex);
-    u32 pkt_len = vlib_buffer_length_in_chain(vm, pkt);
 
     subport->stats.n_pkts_tc_dropped[tc_index] += 1;
     subport->stats.n_bytes_tc_dropped[tc_index] += pkt_len;
@@ -201,12 +195,9 @@ hqos_sched_port_update_subport_stats_on_drop(hqos_sched_port *port,
 
 static_always_inline void
 hqos_sched_port_update_queue_stats(hqos_sched_subport *subport,
-                                   u32 qindex,
-                                   vlib_buffer_t *pkt)
+                                   u32 qindex, u32 pkt_len)
 {
-    vlib_main_t *vm = hqos_vlib_get_main ();
     hqos_sched_queue_extra *qe = subport->queue_extra + qindex;
-    u32 pkt_len = vlib_buffer_length_in_chain(vm, pkt);
 
     qe->stats.n_pkts += 1;
     qe->stats.n_bytes += pkt_len;
@@ -214,13 +205,10 @@ hqos_sched_port_update_queue_stats(hqos_sched_subport *subport,
 
 static_always_inline void
 hqos_sched_port_update_queue_stats_on_drop(hqos_sched_subport *subport,
-                                           u32 qindex,
-                                           vlib_buffer_t *pkt,
+                                           u32 qindex, u32 pkt_len,
                                            u32 n_pkts_cman_dropped)
 {
-    vlib_main_t *vm = hqos_vlib_get_main ();
     hqos_sched_queue_extra *qe = subport->queue_extra + qindex;
-    u32 pkt_len = vlib_buffer_length_in_chain(vm, pkt);
 
     qe->stats.n_pkts_dropped += 1;
     qe->stats.n_bytes_dropped += pkt_len;
@@ -228,46 +216,17 @@ hqos_sched_port_update_queue_stats_on_drop(hqos_sched_subport *subport,
         qe->stats.n_pkts_cman_dropped += n_pkts_cman_dropped;
 }
 
-static_always_inline int
-hqos_sched_port_cman_drop(hqos_sched_port *port,
-                          hqos_sched_subport *subport,
-                          vlib_buffer_t *pkt,
-                          u32 qindex,
-                          u16 qlen)
-{
-    if (!subport->cman_enabled)
-        return 0;
+static __clib_noinline int
+hqos_sched_port_cman_drop_slow(hqos_sched_port *port,
+                               hqos_sched_subport *subport,
+                               vlib_buffer_t *pkt, u32 qindex,
+                               u32 pkt_len, u16 qlen);
 
-    vlib_main_t *vm = hqos_vlib_get_main ();
-
-    u32 tc_index;
-
-    tc_index = hqos_sched_port_pipe_tc(port, qindex);
-
-    /* RED */
-    if (subport->cman == HQOS_SCHED_CMAN_RED) {
-        hqos_red_config *red_cfg;
-        hqos_red *red;
-        hqos_color color;
-
-        color = vlib_buffer_hqos_color_get(pkt);
-        red_cfg = &subport->red_config[tc_index][color];
-
-        if ((red_cfg->min_th | red_cfg->max_th) == 0)
-            return 0;
-
-        red = subport->queue_cman.red + qindex;
-
-        return hqos_red_enqueue(red_cfg, red, qlen, port->time);
-    }
-
-    /* PIE */
-    hqos_pie_config *pie_cfg = &subport->pie_config[tc_index];
-    hqos_pie *pie = subport->queue_cman.pie + qindex;
-    u32 pkt_len = vlib_buffer_length_in_chain(vm, pkt);
-
-    return hqos_pie_enqueue(pie_cfg, pie, qlen, pkt_len, port->time_cpu_cycles);
-}
+static __clib_noinline void
+hqos_sched_port_drop_slow(hqos_sched_port *port,
+                          hqos_sched_subport *subport, u32 qindex,
+                          vlib_buffer_t *pkt, u32 pkt_len,
+                          u32 n_pkts_cman_dropped);
 
 static_always_inline void
 hqos_sched_port_red_set_queue_empty_timestamp(hqos_sched_port *port,
@@ -358,6 +317,7 @@ hqos_sched_port_enqueue_qwa(hqos_sched_port *port,
                             vlib_buffer_t *pkt)
 {
     vlib_main_t *vm = hqos_vlib_get_main ();
+    u32 pkt_len = vlib_buffer_length_in_chain (vm, pkt);
     hqos_sched_queue *q;
     u16 qsize;
     u16 qlen;
@@ -366,26 +326,30 @@ hqos_sched_port_enqueue_qwa(hqos_sched_port *port,
     qsize = hqos_sched_subport_pipe_qsize(port, subport, qindex);
     qlen = q->qw - q->qr;
 
-    /* Drop the packet (and update drop stats) when queue is full */
-    if (PREDICT_FALSE(hqos_sched_port_cman_drop(port, subport, pkt, qindex, qlen) ||
-             (qlen >= qsize))) 
+    u32 cman_dropped = 0;
+
+    if (PREDICT_FALSE (subport->cman_enabled))
+        cman_dropped = hqos_sched_port_cman_drop_slow (
+            port, subport, pkt, qindex, pkt_len, qlen);
+
+    if (PREDICT_FALSE (cman_dropped || qlen >= qsize))
     {
-        vlib_buffer_free_one (vm, vlib_get_buffer_index(vm, pkt));
-        hqos_sched_port_update_subport_stats_on_drop(port, subport, qindex, pkt, qlen < qsize);
-        hqos_sched_port_update_queue_stats_on_drop(subport, qindex, pkt, qlen < qsize);
+        hqos_sched_port_drop_slow (port, subport, qindex, pkt, pkt_len,
+                                   qlen < qsize);
         return 0;
     }
 
     /* Enqueue packet */
     qbase[q->qw & (qsize - 1)] = vlib_get_buffer_index(vm, pkt);
     q->qw++;
+    port->n_pkts_queued++;
 
     /* Activate queue in the subport bitmap */
     hqos_bitmap_set(subport->bmp, qindex);
 
     /* Statistics */
-    hqos_sched_port_update_subport_stats(port, subport, qindex, pkt);
-    hqos_sched_port_update_queue_stats(subport, qindex, pkt);
+    hqos_sched_port_update_subport_stats(port, subport, qindex, pkt_len);
+    hqos_sched_port_update_queue_stats(subport, qindex, pkt_len);
 
     return 1;
 }
@@ -525,16 +489,11 @@ hqos_grinder_credits_update_with_tc_ov(hqos_sched_port *port,
 static_always_inline int
 hqos_grinder_credits_check(hqos_sched_port *port,
                            hqos_sched_subport *subport, 
-                           u32 pos)
+                           u32 pos, u32 pkt_len)
 {
-    vlib_main_t *vm = hqos_vlib_get_main ();
-
     hqos_sched_grinder *grinder = subport->grinder + pos;
     hqos_sched_pipe *pipe = grinder->pipe;
     u32 tc_index = grinder->tc_index;
-
-    vlib_buffer_t *pkt = grinder->pkt;
-    u32 pkt_len = vlib_buffer_length_in_chain(vm, pkt) + port->frame_overhead;
 
     u64 subport_tb_credits = subport->tb_credits;
     u64 subport_tc_credits = subport->tc_credits[tc_index];
@@ -563,16 +522,11 @@ hqos_grinder_credits_check(hqos_sched_port *port,
 static_always_inline int
 hqos_grinder_credits_check_with_tc_ov(hqos_sched_port *port,
                                       hqos_sched_subport *subport, 
-                                      u32 pos)
+                                      u32 pos, u32 pkt_len)
 {
-    vlib_main_t *vm = hqos_vlib_get_main ();
-
     hqos_sched_grinder *grinder = subport->grinder + pos;
     hqos_sched_pipe *pipe = grinder->pipe;
     u32 tc_index = grinder->tc_index;
-
-    vlib_buffer_t *pkt = grinder->pkt;
-    u32 pkt_len = vlib_buffer_length_in_chain(vm, pkt) + port->frame_overhead;
 
     u64 subport_tb_credits = subport->tb_credits;
     u64 subport_tc_credits = subport->tc_credits[tc_index];
@@ -628,10 +582,10 @@ hqos_grinder_schedule(hqos_sched_port *port,
     u32 be_tc_active;
 
     if (subport->tc_ov_enabled) {
-        if (!hqos_grinder_credits_check_with_tc_ov(port, subport, pos))
+        if (!hqos_grinder_credits_check_with_tc_ov(port, subport, pos, pkt_len))
             return 0;
     } else {
-        if (!hqos_grinder_credits_check(port, subport, pos))
+        if (!hqos_grinder_credits_check(port, subport, pos, pkt_len))
             return 0;
     }
 
@@ -643,6 +597,8 @@ hqos_grinder_schedule(hqos_sched_port *port,
     /* Send packet */
     port->pkts_out[port->n_pkts_out++] = pkt;
     queue->qr++;
+    ASSERT (port->n_pkts_queued > 0);
+    port->n_pkts_queued--;
 
     be_tc_active = (grinder->tc_index == HQOS_SCHED_TRAFFIC_CLASS_BE) ? ~0x0 : 0x0;
     grinder->wrr_tokens[grinder->qpos] +=
@@ -1104,9 +1060,8 @@ hqos_grinder_handle(hqos_sched_port *port, hqos_sched_subport *subport, u32 pos)
 }
 
 static_always_inline void
-hqos_sched_port_time_resync(hqos_sched_port *port)
+hqos_sched_port_time_resync_at(hqos_sched_port *port, u64 cycles)
 {
-    u64 cycles = clib_cpu_time_now();
     u64 cycles_diff;
     u64 bytes_diff;
     u32 i;

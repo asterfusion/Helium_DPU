@@ -28,6 +28,26 @@
 #define REPLY_MSG_ID_BASE hm->msg_id_base
 #include <vlibapi/api_helper_macros.h>
 
+static int
+hqos_user_add_api (const u8 *tag, u32 tag_size, u32 *user_id)
+{
+    u8 safe_tag[sizeof (((hqos_user_t *) 0)->tag)] = {};
+
+    if (tag && tag_size)
+        clib_memcpy (safe_tag, tag, clib_min (tag_size, sizeof (safe_tag)));
+    return hqos_user_add (safe_tag, user_id);
+}
+
+static int
+hqos_user_group_add_api (const u8 *tag, u32 tag_size, u32 *user_group_id)
+{
+    u8 safe_tag[sizeof (((hqos_user_group_t *) 0)->tag)] = {};
+
+    if (tag && tag_size)
+        clib_memcpy (safe_tag, tag, clib_min (tag_size, sizeof (safe_tag)));
+    return hqos_user_group_add (safe_tag, user_group_id);
+}
+
 static void
 vl_api_hqos_user_add_t_handler (vl_api_hqos_user_add_t * mp)
 {
@@ -37,7 +57,7 @@ vl_api_hqos_user_add_t_handler (vl_api_hqos_user_add_t * mp)
     int rv = 0;
     u32 user_id;
 
-    rv = hqos_user_add(mp->tag, &user_id);
+    rv = hqos_user_add_api(mp->tag, sizeof (mp->tag), &user_id);
 
     /* *INDENT-OFF* */
     REPLY_MACRO2(VL_API_HQOS_USER_ADD_REPLY,
@@ -62,6 +82,115 @@ vl_api_hqos_user_del_t_handler (vl_api_hqos_user_del_t * mp)
 }
 
 static void
+vl_api_hqos_user_bulk_add_t_handler (vl_api_hqos_user_bulk_add_t *mp)
+{
+    hqos_main_t *hm = &hqos_main;
+    vl_api_hqos_user_bulk_add_reply_t *rmp;
+    vl_api_hqos_user_bulk_result_t *results = NULL;
+    u32 count = ntohl (mp->count);
+    int rv = 0;
+    u32 i;
+
+    if (count == 0 || count > 128)
+    {
+        rv = VNET_API_ERROR_INVALID_VALUE;
+        count = 0;
+    }
+    else
+    {
+        results = clib_mem_alloc (count * sizeof (*results));
+        if (results == NULL)
+        {
+            rv = VNET_API_ERROR_UNSPECIFIED;
+            count = 0;
+        }
+        else
+            clib_memset (results, 0, count * sizeof (*results));
+        for (i = 0; i < count; i++)
+        {
+            u32 user_id = ~0;
+            int item_rv = hqos_user_add_api (mp->entries[i].tag,
+                                              sizeof (mp->entries[i].tag), &user_id);
+
+            results[i].retval = htonl (item_rv);
+            results[i].user_id = item_rv == 0 ? htonl (user_id) : ~0;
+            if (item_rv != 0 && rv == 0)
+                rv = item_rv;
+        }
+    }
+
+    /* *INDENT-OFF* */
+    REPLY_MACRO3 (VL_API_HQOS_USER_BULK_ADD_REPLY,
+                  count * sizeof (vl_api_hqos_user_bulk_result_t),
+    ({
+        rmp->count = htonl (count);
+        for (i = 0; i < count; i++)
+        {
+            rmp->results[i].retval = results[i].retval;
+            rmp->results[i].user_id = results[i].user_id;
+        }
+    }));
+    /* *INDENT-ON* */
+
+    if (results)
+        clib_mem_free (results);
+}
+
+static void
+vl_api_hqos_user_bulk_del_t_handler (vl_api_hqos_user_bulk_del_t *mp)
+{
+    hqos_main_t *hm = &hqos_main;
+    vl_api_hqos_user_bulk_del_reply_t *rmp;
+    vl_api_hqos_user_bulk_result_t *results = NULL;
+    u32 count = ntohl (mp->count);
+    int rv = 0;
+    u32 i;
+
+    if (count == 0 || count > 128)
+    {
+        rv = VNET_API_ERROR_INVALID_VALUE;
+        count = 0;
+    }
+    else
+    {
+        results = clib_mem_alloc (count * sizeof (*results));
+        if (results == NULL)
+        {
+            rv = VNET_API_ERROR_UNSPECIFIED;
+            count = 0;
+        }
+        else
+            clib_memset (results, 0, count * sizeof (*results));
+        for (i = 0; i < count; i++)
+        {
+            u32 user_id = ntohl (mp->user_ids[i]);
+            int item_rv = hqos_user_del (user_id);
+
+            results[i].retval = htonl (item_rv);
+            results[i].user_id = htonl (user_id);
+            if (item_rv != 0 && rv == 0)
+                rv = item_rv;
+        }
+    }
+
+    /* *INDENT-OFF* */
+    REPLY_MACRO3 (VL_API_HQOS_USER_BULK_DEL_REPLY,
+                  count * sizeof (vl_api_hqos_user_bulk_result_t),
+    ({
+        rmp->count = htonl (count);
+        for (i = 0; i < count; i++)
+        {
+            rmp->results[i].retval = results[i].retval;
+            rmp->results[i].user_id = results[i].user_id;
+        }
+    }));
+    /* *INDENT-ON* */
+
+    if (results)
+        clib_mem_free (results);
+}
+
+static void
 vl_api_hqos_user_update_queue_mode_t_handler (vl_api_hqos_user_update_queue_mode_t * mp)
 {
     hqos_main_t *hm = &hqos_main;
@@ -83,7 +212,7 @@ vl_api_hqos_user_group_add_t_handler (vl_api_hqos_user_group_add_t * mp)
     int rv = 0;
     u32 user_group_id;
 
-    rv = hqos_user_group_add(mp->tag, &user_group_id);
+    rv = hqos_user_group_add_api (mp->tag, sizeof (mp->tag), &user_group_id);
 
     /* *INDENT-OFF* */
     REPLY_MACRO2(VL_API_HQOS_USER_GROUP_ADD_REPLY,
@@ -224,6 +353,7 @@ vl_api_hqos_port_add_t_handler (vl_api_hqos_port_add_t * mp)
                        ntohl(mp->n_default_subport_max_pipe_profiles),
                        ntohl(mp->n_queue_size),
                        ntohl(mp->mtu), ntohl(mp->frame_overhead),
+                       ntohl(mp->n_sched_burst_size),
                        &hqos_port_id);
 
     /* *INDENT-OFF* */

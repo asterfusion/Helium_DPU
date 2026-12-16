@@ -18,160 +18,256 @@
 #include <vnet/plugin/plugin.h>
 #include <vpp/app/version.h>
 #include <vlib/threads.h>
+#include <vppinfra/atomics.h>
+#include <vppinfra/lock.h>
+#include <vppinfra/time.h>
 
 #include <hqos/hqos.h>
 
 hqos_main_t hqos_main;
 
-static void 
-hqos_attach_sched_core(hqos_main_t *hm, u32 hqos_port_id)
+static void
+hqos_worker_port_list_del (u32 *ports, u32 hqos_port_id)
+{
+    u32 i;
+
+    vec_foreach_index (i, ports)
+        if (ports[i] == hqos_port_id)
+        {
+            vec_del1 (ports, i);
+            return;
+        }
+    ASSERT (0);
+}
+
+static void
+hqos_attach_sched_core (hqos_main_t *hm, u32 hqos_port_id)
 {
     vlib_global_main_t *vgm = vlib_get_global_main ();
-    u32 thread_worker_index = 0;
-
-    thread_worker_index = hm->hqos_sched_worker_first + hqos_port_id %  hm->hqos_sched_worker_num;
-    hm->hqos_port_sched_mapping_worker[hqos_port_id] = thread_worker_index;
-    hm->hqos_thread_worker_refcnt[thread_worker_index]++;
-    if (hm->hqos_thread_worker_refcnt[thread_worker_index] == 1)
-    {
-        //If there is no separate thread
-        if (hm->hqos_sched_thread_num == 0)
-        {
-            //enable hqos input node 
-            if (VLIB_NODE_STATE_POLLING != 
-                    vlib_node_get_state (vgm->vlib_mains[thread_worker_index], hqos_sched_node.index))
-                vlib_node_set_state (vgm->vlib_mains[thread_worker_index], hqos_sched_node.index, VLIB_NODE_STATE_POLLING);
-        }
-
-        //hqos postprocess output node
-        if (VLIB_NODE_STATE_POLLING != 
-                vlib_node_get_state (vgm->vlib_mains[thread_worker_index], hqos_postprocess_node.index))
-            vlib_node_set_state (vgm->vlib_mains[thread_worker_index], hqos_postprocess_node.index, VLIB_NODE_STATE_POLLING);
-    }
+    u32 thread_worker_index;
 
     if (hm->hqos_sched_thread_num != 0)
     {
-        thread_worker_index = hm->hqos_sched_thread_first + hqos_port_id %  hm->hqos_sched_thread_num;
+        thread_worker_index = hm->hqos_sched_thread_first +
+                              hqos_port_id % hm->hqos_sched_thread_num;
         hm->hqos_port_sched_mapping_thread[hqos_port_id] = thread_worker_index;
         hm->hqos_thread_worker_refcnt[thread_worker_index]++;
     }
+
+    thread_worker_index = hm->hqos_sched_worker_first +
+                          hqos_port_id % hm->hqos_sched_worker_num;
+    hm->hqos_port_sched_mapping_worker[hqos_port_id] = thread_worker_index;
+    vec_add1 (hm->hqos_sched_worker_ports[thread_worker_index], hqos_port_id);
+    vec_add1 (hm->hqos_postprocess_worker_ports[thread_worker_index],
+              hqos_port_id);
+    hm->hqos_thread_worker_refcnt[thread_worker_index]++;
+    if (hm->hqos_thread_worker_refcnt[thread_worker_index] == 1)
+    {
+        if (hm->hqos_sched_thread_num == 0 &&
+            VLIB_NODE_STATE_POLLING !=
+                vlib_node_get_state (vgm->vlib_mains[thread_worker_index],
+                                     hqos_sched_node.index))
+            vlib_node_set_state (vgm->vlib_mains[thread_worker_index],
+                                 hqos_sched_node.index, VLIB_NODE_STATE_POLLING);
+
+        if (hm->hqos_sched_thread_num != 0 &&
+            VLIB_NODE_STATE_POLLING !=
+                vlib_node_get_state (vgm->vlib_mains[thread_worker_index],
+                                     hqos_postprocess_node.index))
+            vlib_node_set_state (vgm->vlib_mains[thread_worker_index],
+                                 hqos_postprocess_node.index,
+                                 VLIB_NODE_STATE_POLLING);
+    }
 }
 
-static void 
-hqos_detach_sched_core(hqos_main_t *hm, u32 hqos_port_id)
+static void
+hqos_detach_sched_worker (hqos_main_t *hm, u32 hqos_port_id)
 {
     vlib_global_main_t *vgm = vlib_get_global_main ();
-    u32 thread_worker_index = 0;
+    u32 thread_worker_index =
+        hm->hqos_port_sched_mapping_worker[hqos_port_id];
 
-    thread_worker_index = hm->hqos_port_sched_mapping_worker[hqos_port_id];
+    hqos_worker_port_list_del (hm->hqos_sched_worker_ports[thread_worker_index],
+                               hqos_port_id);
+    hqos_worker_port_list_del (
+        hm->hqos_postprocess_worker_ports[thread_worker_index], hqos_port_id);
+    hm->hqos_port_sched_mapping_worker[hqos_port_id] = ~0;
     hm->hqos_thread_worker_refcnt[thread_worker_index]--;
-    hm->hqos_port_sched_mapping_worker[hqos_port_id] = (~0);
 
     if (hm->hqos_thread_worker_refcnt[thread_worker_index] == 0)
     {
-        //If there is no separate thread
-        if (hm->hqos_sched_thread_num == 0)
-        {
-            //disable hqos input node 
-            if (VLIB_NODE_STATE_POLLING == 
-                    vlib_node_get_state (vgm->vlib_mains[thread_worker_index], hqos_sched_node.index))
-                vlib_node_set_state (vgm->vlib_mains[thread_worker_index], hqos_sched_node.index, VLIB_NODE_STATE_DISABLED);
-        }
+        if (hm->hqos_sched_thread_num == 0 &&
+            VLIB_NODE_STATE_POLLING ==
+                vlib_node_get_state (vgm->vlib_mains[thread_worker_index],
+                                     hqos_sched_node.index))
+            vlib_node_set_state (vgm->vlib_mains[thread_worker_index],
+                                 hqos_sched_node.index, VLIB_NODE_STATE_DISABLED);
 
-        //hqos postprocess output node
-        if (VLIB_NODE_STATE_POLLING == 
-                vlib_node_get_state (vgm->vlib_mains[thread_worker_index], hqos_postprocess_node.index))
-            vlib_node_set_state (vgm->vlib_mains[thread_worker_index], hqos_postprocess_node.index, VLIB_NODE_STATE_DISABLED);
+        if (hm->hqos_sched_thread_num != 0 &&
+            VLIB_NODE_STATE_POLLING ==
+                vlib_node_get_state (vgm->vlib_mains[thread_worker_index],
+                                     hqos_postprocess_node.index))
+            vlib_node_set_state (vgm->vlib_mains[thread_worker_index],
+                                 hqos_postprocess_node.index,
+                                 VLIB_NODE_STATE_DISABLED);
     }
+}
+
+static void
+hqos_detach_sched_thread (hqos_main_t *hm, u32 hqos_port_id)
+{
+    u32 thread_worker_index;
 
     if (hm->hqos_sched_thread_num != 0)
     {
         thread_worker_index = hm->hqos_port_sched_mapping_thread[hqos_port_id];
         hm->hqos_thread_worker_refcnt[thread_worker_index]--;
-        hm->hqos_port_sched_mapping_thread[hqos_port_id] = (~0);
+        hm->hqos_port_sched_mapping_thread[hqos_port_id] = ~0;
     }
 }
 
-static int 
-hqos_port_fifo_init(hqos_port_fifo_t *hqos_port_fifo, u32 queue_size)
+static int
+hqos_sched_thread_pause (hqos_main_t *hm)
 {
-    int ret = 0;
-    hqos_port_fifo->in_fifo = hqos_fifo_alloc(queue_size, sizeof(void *));
-    hqos_port_fifo->out_fifo = hqos_fifo_alloc(queue_size, sizeof(void *));
+    u32 generation, thread_index;
+    f64 deadline;
+
+    if (hm->hqos_sched_thread_num == 0)
+        return 0;
+
+    generation = hm->hqos_sched_thread_pause_generation + 1;
+    if (generation == 0)
+        generation = 1;
+    hm->hqos_sched_thread_pause_generation = generation;
+    clib_atomic_store_rel_n (&hm->hqos_sched_thread_pause_request, generation);
+
+    deadline = unix_time_now () + 1.0;
+    for (thread_index = hm->hqos_sched_thread_first;
+         thread_index < hm->hqos_sched_thread_first + hm->hqos_sched_thread_num;
+         thread_index++)
+    {
+        while (clib_atomic_load_acq_n (
+                   &hm->hqos_sched_thread_pause_ack[thread_index]) != generation)
+        {
+            if (PREDICT_FALSE (unix_time_now () >= deadline))
+            {
+                clib_atomic_store_rel_n (&hm->hqos_sched_thread_pause_request, 0);
+                clib_warning ("HQoS private scheduler pause timed out");
+                return VNET_API_ERROR_UNSPECIFIED;
+            }
+            CLIB_PAUSE ();
+        }
+    }
+
+    return 0;
+}
+
+static void
+hqos_sched_thread_resume (hqos_main_t *hm)
+{
+    if (hm->hqos_sched_thread_num != 0)
+        clib_atomic_store_rel_n (&hm->hqos_sched_thread_pause_request, 0);
+}
+
+static int
+hqos_port_fifo_init(hqos_port_fifo_t *hqos_port_fifo, u32 fifo_size,
+                    u32 burst_size)
+{
+    size_t bytes;
+
+    hqos_port_fifo->in_fifo = hqos_fifo_alloc(fifo_size, sizeof(void *));
+    hqos_port_fifo->out_fifo = hqos_fifo_alloc(fifo_size, sizeof(void *));
 
     if (!hqos_port_fifo->in_fifo || !hqos_port_fifo->out_fifo)
-    {
-        ret = -1;
         goto free;
-    }
+
+    bytes = burst_size * (2 * sizeof(vlib_buffer_t *) + sizeof(u32));
+    hqos_port_fifo->scratch = clib_mem_alloc_aligned(bytes, CLIB_CACHE_LINE_BYTES);
+    if (hqos_port_fifo->scratch == NULL)
+        goto free;
+
+    hqos_port_fifo->enqueue_pkts = hqos_port_fifo->scratch;
+    hqos_port_fifo->dequeue_pkts = hqos_port_fifo->enqueue_pkts + burst_size;
+    hqos_port_fifo->free_buffer_indices =
+        (u32 *) (hqos_port_fifo->dequeue_pkts + burst_size);
+    return 0;
 
 free:
-    if (ret != 0)
-    {
-        if (hqos_port_fifo->in_fifo)
-        {
-            hqos_fifo_free(hqos_port_fifo->in_fifo);
-            hqos_port_fifo->in_fifo = NULL;
-        }
-        if (hqos_port_fifo->out_fifo)
-        {
-            hqos_fifo_free(hqos_port_fifo->out_fifo);
-            hqos_port_fifo->out_fifo = NULL;
-        }
-    }
-    return ret;
-}
-
-static void 
-hqos_port_fifo_deinit(hqos_port_fifo_t *hqos_port_fifo)
-{
-    vlib_main_t *vm = vlib_get_main();
-    u32 fifo_count = 0;
-    u32 dequeue_count = 0;
-    vlib_buffer_t **pkts = vec_new(vlib_buffer_t *, HQOS_PER_PORT_FIFO_LENGTH);
-    u32 *free_buffer_indices = vec_new(u32, HQOS_PER_PORT_FIFO_LENGTH);
-
     if (hqos_port_fifo->in_fifo)
     {
-        fifo_count = hqos_fifo_count(hqos_port_fifo->in_fifo);
-        if (fifo_count > 0)
-        {
-            dequeue_count = hqos_fifo_dequeue_sc (hqos_port_fifo->in_fifo,
-                                                fifo_count,
-                                                (void *)pkts);
-
-            if (dequeue_count != fifo_count)
-            {
-                clib_warning("Hqos in-fifo has not been dequeue fully completed yet!!");
-            }
-
-            vlib_get_buffer_indices(vm, pkts, free_buffer_indices, dequeue_count);
-            vlib_buffer_free(vm, free_buffer_indices, dequeue_count);
-        }
-
         hqos_fifo_free(hqos_port_fifo->in_fifo);
         hqos_port_fifo->in_fifo = NULL;
     }
     if (hqos_port_fifo->out_fifo)
     {
-        if (hqos_fifo_count(hqos_port_fifo->out_fifo))
-        {
-            dequeue_count = hqos_fifo_dequeue_sc (hqos_port_fifo->out_fifo,
-                                                fifo_count,
-                                                (void *)pkts);
-
-            if (dequeue_count != fifo_count)
-            {
-                clib_warning("Hqos out-fifo has not been dequeue fully completed yet!!");
-            }
-
-            vlib_get_buffer_indices(vm, pkts, free_buffer_indices, dequeue_count);
-            vlib_buffer_free(vm, free_buffer_indices, dequeue_count);
-        }
-
         hqos_fifo_free(hqos_port_fifo->out_fifo);
         hqos_port_fifo->out_fifo = NULL;
     }
+    if (hqos_port_fifo->scratch)
+    {
+        clib_mem_free(hqos_port_fifo->scratch);
+        hqos_port_fifo->scratch = NULL;
+    }
+    return -1;
+}
+
+static int
+hqos_fifo_drain (hqos_fifo_t *fifo)
+{
+    vlib_main_t *vm = vlib_get_main ();
+    vlib_buffer_t **pkts = vec_new (vlib_buffer_t *, VLIB_FRAME_SIZE);
+    u32 *free_buffer_indices = vec_new (u32, VLIB_FRAME_SIZE);
+    u32 fifo_count;
+    int rv = 0;
+
+    while ((fifo_count = hqos_fifo_count (fifo)) != 0)
+    {
+        u32 request_count = clib_min (fifo_count, VLIB_FRAME_SIZE);
+        u32 dequeue_count =
+            hqos_fifo_dequeue_sc (fifo, request_count, (void *) pkts);
+
+        if (PREDICT_FALSE (dequeue_count == 0))
+        {
+            clib_warning ("HQoS FIFO dequeue made no progress with %u entries",
+                          fifo_count);
+            rv = -1;
+            break;
+        }
+
+        vlib_get_buffer_indices (vm, pkts, free_buffer_indices, dequeue_count);
+        vlib_buffer_free (vm, free_buffer_indices, dequeue_count);
+    }
+
+    vec_free (pkts);
+    vec_free (free_buffer_indices);
+    return rv;
+}
+
+static int
+hqos_port_fifo_deinit (hqos_port_fifo_t *hqos_port_fifo)
+{
+    if (hqos_port_fifo->in_fifo && hqos_fifo_drain (hqos_port_fifo->in_fifo))
+        return -1;
+    if (hqos_port_fifo->out_fifo && hqos_fifo_drain (hqos_port_fifo->out_fifo))
+        return -1;
+
+    if (hqos_port_fifo->in_fifo)
+    {
+        hqos_fifo_free (hqos_port_fifo->in_fifo);
+        hqos_port_fifo->in_fifo = NULL;
+    }
+    if (hqos_port_fifo->out_fifo)
+    {
+        hqos_fifo_free (hqos_port_fifo->out_fifo);
+        hqos_port_fifo->out_fifo = NULL;
+    }
+    if (hqos_port_fifo->scratch)
+        clib_mem_free (hqos_port_fifo->scratch);
+    hqos_port_fifo->scratch = NULL;
+    hqos_port_fifo->enqueue_pkts = NULL;
+    hqos_port_fifo->dequeue_pkts = NULL;
+    hqos_port_fifo->free_buffer_indices = NULL;
+    return 0;
 }
 
 int hqos_user_add (u8 * tag, u32 *user_id)
@@ -180,7 +276,7 @@ int hqos_user_add (u8 * tag, u32 *user_id)
 
     hqos_user_t *user = NULL;
 
-    if (pool_elts(hm->user_pool) > hm->hqos_max_user)
+    if (pool_elts(hm->user_pool) >= hm->hqos_max_user)
     {
         clib_warning ("%s: Maximum number of hqos users(No resources)", __FUNCTION__);
         return VNET_API_ERROR_UNSPECIFIED;
@@ -191,9 +287,98 @@ int hqos_user_add (u8 * tag, u32 *user_id)
     user->user_id = user - hm->user_pool;
 
     if (tag)
-        clib_memcpy(user->tag, tag, sizeof(user->tag));
+        strncpy ((char *) user->tag, (const char *) tag,
+                 sizeof (user->tag) - 1);
 
     *user_id = user->user_id;
+    return 0;
+}
+
+static int
+hqos_qos_map64_set (hqos_main_t *hm, hqos_qos_map64_t **map, u8 key, u8 value)
+{
+    int rv = 0;
+
+    if (key >= 64)
+        return VNET_API_ERROR_INVALID_VALUE;
+
+    vlib_worker_thread_barrier_sync (hm->vlib_main);
+    if (*map == NULL)
+    {
+        *map = clib_mem_alloc_aligned (sizeof (**map), CLIB_CACHE_LINE_BYTES);
+        if (*map == NULL)
+        {
+            rv = VNET_API_ERROR_UNSPECIFIED;
+            goto done;
+        }
+        clib_memset (*map, 0, sizeof (**map));
+    }
+    (*map)->values[key] = value;
+    (*map)->configured |= 1ULL << key;
+
+done:
+    vlib_worker_thread_barrier_release (hm->vlib_main);
+    return rv;
+}
+
+static int
+hqos_qos_map8_set (hqos_main_t *hm, hqos_qos_map8_t **map, u8 key, u8 value)
+{
+    int rv = 0;
+
+    if (key >= 8)
+        return VNET_API_ERROR_INVALID_VALUE;
+
+    vlib_worker_thread_barrier_sync (hm->vlib_main);
+    if (*map == NULL)
+    {
+        *map = clib_mem_alloc_aligned (sizeof (**map), CLIB_CACHE_LINE_BYTES);
+        if (*map == NULL)
+        {
+            rv = VNET_API_ERROR_UNSPECIFIED;
+            goto done;
+        }
+        clib_memset (*map, 0, sizeof (**map));
+    }
+    (*map)->values[key] = value;
+    (*map)->configured |= 1U << key;
+
+done:
+    vlib_worker_thread_barrier_release (hm->vlib_main);
+    return rv;
+}
+
+static void
+hqos_qos_map64_remove (hqos_main_t *hm, hqos_qos_map64_t **map)
+{
+    vlib_worker_thread_barrier_sync (hm->vlib_main);
+    clib_mem_free (*map);
+    *map = NULL;
+    vlib_worker_thread_barrier_release (hm->vlib_main);
+}
+
+static void
+hqos_qos_map8_remove (hqos_main_t *hm, hqos_qos_map8_t **map)
+{
+    vlib_worker_thread_barrier_sync (hm->vlib_main);
+    clib_mem_free (*map);
+    *map = NULL;
+    vlib_worker_thread_barrier_release (hm->vlib_main);
+}
+
+static int
+hqos_user_has_mapping (hqos_main_t *hm, u32 user_id)
+{
+    hqos_interface_hqos_mapping_t *mapping;
+    vnet_hw_interface_t *hw;
+
+    vec_foreach (mapping, hm->interface_mapping_vec)
+        if (mapping->user_id_to_hqos_pipe_id &&
+            hash_get (mapping->user_id_to_hqos_pipe_id, user_id))
+            return 1;
+    vec_foreach (hw, hm->vnet_main->interface_main.hw_interfaces)
+        if (hash_get (hw->user_to_ugroup, user_id))
+            return 1;
     return 0;
 }
 
@@ -202,6 +387,10 @@ int hqos_user_del (u32 user_id)
     hqos_main_t *hm = &hqos_main;
     hqos_user_t *user = NULL;
 
+    if (user_id == 0)
+        return VNET_API_ERROR_INVALID_VALUE;
+    if (hqos_user_has_mapping (hm, user_id))
+        return VNET_API_ERROR_INVALID_VALUE;
     if (pool_is_free_index(hm->user_pool, user_id))
     {
         clib_warning ("%s :current hqos user id is free", __FUNCTION__);
@@ -210,14 +399,22 @@ int hqos_user_del (u32 user_id)
 
     user = pool_elt_at_index(hm->user_pool, user_id);
 
-    hash_free(user->dscp_to_tc);
-    hash_free(user->dscp_to_color);
-    hash_free(user->dot1p_to_tc);
-    hash_free(user->dot1p_to_color);
-    hash_free(user->mpls_exp_to_tc);
-    hash_free(user->mpls_exp_to_color);
+    vlib_worker_thread_barrier_sync (hm->vlib_main);
+    clib_mem_free (user->dscp_to_tc);
+    clib_mem_free (user->dscp_to_color);
+    clib_mem_free (user->dot1p_to_tc);
+    clib_mem_free (user->dot1p_to_color);
+    clib_mem_free (user->mpls_exp_to_tc);
+    clib_mem_free (user->mpls_exp_to_color);
+    user->dscp_to_tc = NULL;
+    user->dscp_to_color = NULL;
+    user->dot1p_to_tc = NULL;
+    user->dot1p_to_color = NULL;
+    user->mpls_exp_to_tc = NULL;
+    user->mpls_exp_to_color = NULL;
 
     pool_put_index (hm->user_pool, user_id);
+    vlib_worker_thread_barrier_release (hm->vlib_main);
     return 0;
 }
 
@@ -260,7 +457,7 @@ int hqos_user_group_add (u8 * tag, u32 *user_group_id)
 
     hqos_user_group_t *user_group = NULL;
 
-    if (pool_elts(hm->user_group_pool) > hm->hqos_max_user_group)
+    if (pool_elts(hm->user_group_pool) >= hm->hqos_max_user_group)
     {
         clib_warning ("%s: Maximum number of hqos user groups(No resources)", __FUNCTION__);
         return VNET_API_ERROR_UNSPECIFIED;
@@ -271,9 +468,35 @@ int hqos_user_group_add (u8 * tag, u32 *user_group_id)
     user_group->user_group_id = user_group - hm->user_group_pool;
 
     if (tag)
-        clib_memcpy(user_group->tag, tag, sizeof(user_group->tag));
+        strncpy ((char *) user_group->tag, (const char *) tag,
+                 sizeof (user_group->tag) - 1);
 
     *user_group_id = user_group->user_group_id;
+    return 0;
+}
+
+static int
+hqos_user_group_has_mapping (hqos_main_t *hm, u32 user_group_id)
+{
+    hqos_interface_hqos_mapping_t *mapping;
+    vnet_hw_interface_t *hw;
+
+    vec_foreach (mapping, hm->interface_mapping_vec)
+    {
+        hqos_subport_map_t *map = mapping->user_group_id_to_hqos_subport_id;
+        if (map && user_group_id < HQOS_MAX_USER_GROUP &&
+            (map->configured[user_group_id / 64] &
+             (1ULL << (user_group_id % 64))))
+            return 1;
+    }
+    vec_foreach (hw, hm->vnet_main->interface_main.hw_interfaces)
+    {
+        uword user, group;
+        hash_foreach (user, group, hw->user_to_ugroup, ({
+            if (group == user_group_id)
+                return 1;
+        }));
+    }
     return 0;
 }
 
@@ -282,6 +505,10 @@ int hqos_user_group_del (u32 user_group_id)
     hqos_main_t *hm = &hqos_main;
     hqos_user_group_t *user_group = NULL;
 
+    if (user_group_id == 0)
+        return VNET_API_ERROR_INVALID_VALUE;
+    if (hqos_user_group_has_mapping (hm, user_group_id))
+        return VNET_API_ERROR_INVALID_VALUE;
     if (pool_is_free_index(hm->user_group_pool, user_group_id))
     {
         clib_warning ("%s :current hqos user group id is free", __FUNCTION__);
@@ -290,14 +517,22 @@ int hqos_user_group_del (u32 user_group_id)
 
     user_group = pool_elt_at_index(hm->user_group_pool, user_group_id);
 
-    hash_free(user_group->dscp_to_tc);
-    hash_free(user_group->dscp_to_color);
-    hash_free(user_group->dot1p_to_tc);
-    hash_free(user_group->dot1p_to_color);
-    hash_free(user_group->mpls_exp_to_tc);
-    hash_free(user_group->mpls_exp_to_color);
+    vlib_worker_thread_barrier_sync (hm->vlib_main);
+    clib_mem_free (user_group->dscp_to_tc);
+    clib_mem_free (user_group->dscp_to_color);
+    clib_mem_free (user_group->dot1p_to_tc);
+    clib_mem_free (user_group->dot1p_to_color);
+    clib_mem_free (user_group->mpls_exp_to_tc);
+    clib_mem_free (user_group->mpls_exp_to_color);
+    user_group->dscp_to_tc = NULL;
+    user_group->dscp_to_color = NULL;
+    user_group->dot1p_to_tc = NULL;
+    user_group->dot1p_to_color = NULL;
+    user_group->mpls_exp_to_tc = NULL;
+    user_group->mpls_exp_to_color = NULL;
 
     pool_put_index (hm->user_group_pool, user_group_id);
+    vlib_worker_thread_barrier_release (hm->vlib_main);
     return 0;
 }
 
@@ -363,9 +598,11 @@ int hqos_interface_update_user_group_user(u32 sw_if_index, u32 user_id, u32 user
 
     if (user_group_id == UINT32_MAX)
     {
+        vlib_worker_thread_barrier_sync (hm->vlib_main);
         result = hash_get(hw->user_to_ugroup, user_id);
         if (result)
             hash_unset(hw->user_to_ugroup, user_id);
+        vlib_worker_thread_barrier_release (hm->vlib_main);
 
         return 0;
     }
@@ -376,7 +613,9 @@ int hqos_interface_update_user_group_user(u32 sw_if_index, u32 user_id, u32 user
         return VNET_API_ERROR_INVALID_VALUE;
     }
 
+    vlib_worker_thread_barrier_sync (hm->vlib_main);
     hash_set(hw->user_to_ugroup, user_id, user_group_id);
+    vlib_worker_thread_barrier_release (hm->vlib_main);
 
     return 0;
 }
@@ -435,7 +674,7 @@ int hqos_interface_mapping_user_group_to_hqos_subport(u32 sw_if_index, u32 user_
 
     vnet_hw_interface_t *hw;
     hqos_interface_hqos_mapping_t *interface_hqos_mapping;
-    uword *result = NULL;
+    hqos_subport_map_t *map;
 
     hw = vnet_get_hw_interface_or_null (hm->vnet_main, sw_if_index);
 
@@ -445,26 +684,51 @@ int hqos_interface_mapping_user_group_to_hqos_subport(u32 sw_if_index, u32 user_
         return VNET_API_ERROR_INVALID_VALUE;
     }
 
+    if (user_group_id >= HQOS_MAX_USER_GROUP)
+    {
+        clib_warning ("%s :current user_group_id invalid", __FUNCTION__);
+        return VNET_API_ERROR_INVALID_VALUE;
+    }
+
     vec_validate(hm->interface_mapping_vec, sw_if_index);
 
     interface_hqos_mapping = vec_elt_at_index(hm->interface_mapping_vec, sw_if_index);
 
+    vlib_worker_thread_barrier_sync (hm->vlib_main);
+    map = interface_hqos_mapping->user_group_id_to_hqos_subport_id;
     if (hqos_subport_id == UINT32_MAX)
     {
-        result = hash_get(interface_hqos_mapping->user_group_id_to_hqos_subport_id, user_group_id);
-        if (result)
-            hash_unset(interface_hqos_mapping->user_group_id_to_hqos_subport_id, user_group_id);
-
+        if (map)
+        {
+            map->values[user_group_id] = 0;
+            map->configured[user_group_id / 64] &=
+                ~(1ULL << (user_group_id % 64));
+        }
+        vlib_worker_thread_barrier_release (hm->vlib_main);
         return 0;
     }
 
     if (hqos_subport_id >= hm->hqos_node_max_subport_per_port)
     {
+        vlib_worker_thread_barrier_release (hm->vlib_main);
         clib_warning ("%s :current hqos_subport_id invalid", __FUNCTION__);
         return VNET_API_ERROR_INVALID_VALUE;
     }
 
-    hash_set(interface_hqos_mapping->user_group_id_to_hqos_subport_id,  user_group_id, hqos_subport_id);
+    if (map == NULL)
+    {
+        map = clib_mem_alloc_aligned (sizeof (*map), CLIB_CACHE_LINE_BYTES);
+        if (map == NULL)
+        {
+            vlib_worker_thread_barrier_release (hm->vlib_main);
+            return VNET_API_ERROR_UNSPECIFIED;
+        }
+        clib_memset (map, 0, sizeof (*map));
+        interface_hqos_mapping->user_group_id_to_hqos_subport_id = map;
+    }
+    map->values[user_group_id] = hqos_subport_id;
+    map->configured[user_group_id / 64] |= 1ULL << (user_group_id % 64);
+    vlib_worker_thread_barrier_release (hm->vlib_main);
     return 0;
 }
 
@@ -490,12 +754,16 @@ int hqos_interface_mapping_user_to_hqos_pipe(u32 sw_if_index, u32 user_id, u32 h
 
     if (hqos_pipe_id == UINT32_MAX)
     {
+        vlib_worker_thread_barrier_sync (hm->vlib_main);
         result = hash_get(interface_hqos_mapping->user_id_to_hqos_pipe_id, user_id);
         if (result)
         {
+            uword old_pipe_id = result[0];
             hash_unset(interface_hqos_mapping->user_id_to_hqos_pipe_id, user_id);
-            hash_unset(interface_hqos_mapping->hqos_pipe_id_to_user_id, result);
+            hash_unset(interface_hqos_mapping->hqos_pipe_id_to_user_id,
+                       old_pipe_id);
         }
+        vlib_worker_thread_barrier_release (hm->vlib_main);
 
         return 0;
     }
@@ -506,8 +774,29 @@ int hqos_interface_mapping_user_to_hqos_pipe(u32 sw_if_index, u32 user_id, u32 h
         return VNET_API_ERROR_INVALID_VALUE;
     }
 
+    vlib_worker_thread_barrier_sync (hm->vlib_main);
+    uword *old_pipe = hash_get(
+        interface_hqos_mapping->user_id_to_hqos_pipe_id, user_id);
+    if (old_pipe)
+    {
+        uword old_pipe_id = old_pipe[0];
+        uword *old_user = hash_get(
+            interface_hqos_mapping->hqos_pipe_id_to_user_id, old_pipe_id);
+        hash_unset(interface_hqos_mapping->user_id_to_hqos_pipe_id, user_id);
+        if (old_user && old_user[0] == user_id)
+            hash_unset(interface_hqos_mapping->hqos_pipe_id_to_user_id,
+                       old_pipe_id);
+    }
+    uword *old_user = hash_get(
+        interface_hqos_mapping->hqos_pipe_id_to_user_id, hqos_pipe_id);
+    if (old_user)
+    {
+        hash_unset(interface_hqos_mapping->user_id_to_hqos_pipe_id, old_user[0]);
+        hash_unset(interface_hqos_mapping->hqos_pipe_id_to_user_id, hqos_pipe_id);
+    }
     hash_set(interface_hqos_mapping->user_id_to_hqos_pipe_id,  user_id, hqos_pipe_id);
     hash_set(interface_hqos_mapping->hqos_pipe_id_to_user_id,  hqos_pipe_id, user_id);
+    vlib_worker_thread_barrier_release (hm->vlib_main);
 
     return 0;
 }
@@ -539,6 +828,7 @@ int hqos_port_add(u64 port_rate,
                   u32 n_default_subport_max_pipe_profiles,
                   u32 n_queue_size,
                   u32 mtu, u32 frame_overhead,
+                  u32 n_sched_burst_size,
                   u32 *hqos_port_id)
 {
     int rv;
@@ -548,7 +838,7 @@ int hqos_port_add(u64 port_rate,
 
     u32 tmp_port_id = (~0);
 
-    if (clib_bitmap_count_set_bits(hm->hqos_port_bitmap) > hm->hqos_node_port_max)
+    if (clib_bitmap_count_set_bits(hm->hqos_port_bitmap) >= hm->hqos_node_port_max)
     {
         clib_warning ("%s: Maximum number of hqos port(No resources)", __FUNCTION__);
         return VNET_API_ERROR_UNSPECIFIED;
@@ -570,6 +860,11 @@ int hqos_port_add(u64 port_rate,
         n_default_subport_max_pipe_profiles = n_pipes_per_subport;
 
     tmp_port_id = clib_bitmap_first_clear(hm->hqos_port_bitmap);
+    if (tmp_port_id >= hm->hqos_node_port_max)
+    {
+        clib_warning ("%s: Maximum number of hqos port(No resources)", __FUNCTION__);
+        return VNET_API_ERROR_UNSPECIFIED;
+    }
 
     //default subport profile params
     hqos_sched_subport_profile_params default_subport_profile_params = {
@@ -589,6 +884,7 @@ int hqos_port_add(u64 port_rate,
         .n_max_subport_profiles = n_max_subport_profiles,
         .n_pipes_per_subport = n_pipes_per_subport,
         .n_queue_size = n_queue_size,
+        .n_burst_size = n_sched_burst_size,
         .n_subport_profiles = 1,
         .subport_profiles = &default_subport_profile_params,
     };
@@ -656,7 +952,8 @@ int hqos_port_add(u64 port_rate,
     vec_zero(hm->hqos_port_dequeue_drop[tmp_port_id].counters);
 
     //port fifo init
-    rv = hqos_port_fifo_init(&hm->hqos_port_fifo_vec[tmp_port_id], HQOS_PER_PORT_FIFO_LENGTH);
+    rv = hqos_port_fifo_init(&hm->hqos_port_fifo_vec[tmp_port_id],
+                             HQOS_PER_PORT_FIFO_LENGTH, n_sched_burst_size);
     if (rv)
     {
         clib_warning ("hqos port fifo init failed", __FUNCTION__);
@@ -664,15 +961,22 @@ int hqos_port_add(u64 port_rate,
         return VNET_API_ERROR_UNSPECIFIED;
     }
 
+    rv = hqos_sched_thread_pause (hm);
+    if (rv)
+    {
+        (void) hqos_port_fifo_deinit (&hm->hqos_port_fifo_vec[tmp_port_id]);
+        hqos_sched_port_free (hqos_port);
+        return rv;
+    }
+
+    vlib_worker_thread_barrier_sync (hm->vlib_main);
     hm->hqos_port_ptr_vec[tmp_port_id] = hqos_port;
+    hqos_attach_sched_core (hm, tmp_port_id);
+    clib_bitmap_set_no_check (hm->hqos_port_bitmap, tmp_port_id, 1);
+    vlib_worker_thread_barrier_release (hm->vlib_main);
+    hqos_sched_thread_resume (hm);
 
     *hqos_port_id = tmp_port_id;
-
-    clib_bitmap_set_no_check(hm->hqos_port_bitmap, tmp_port_id, 1);
-
-    //Configure hqos sched core
-    hqos_attach_sched_core(hm, tmp_port_id);
-
     return 0;
 }
 
@@ -680,6 +984,7 @@ int hqos_port_del(u32 hqos_port_id)
 {
     hqos_main_t *hm = &hqos_main;
     hqos_sched_port *hqos_port = NULL;
+    int rv;
 
     if (hqos_port_id >= hm->hqos_node_port_max)
     {
@@ -687,23 +992,31 @@ int hqos_port_del(u32 hqos_port_id)
         return VNET_API_ERROR_INVALID_VALUE;
     }
 
-    if (clib_bitmap_get_no_check(hm->hqos_port_bitmap, hqos_port_id))
+    if (!clib_bitmap_get_no_check(hm->hqos_port_bitmap, hqos_port_id))
+        return 0;
+
+    rv = hqos_sched_thread_pause (hm);
+    if (rv)
+        return rv;
+
+    vlib_worker_thread_barrier_sync (hm->vlib_main);
+    rv = hqos_port_fifo_deinit (&hm->hqos_port_fifo_vec[hqos_port_id]);
+    if (rv)
     {
-        //stop preprocess
-        clib_bitmap_set_no_check(hm->hqos_port_bitmap, hqos_port_id, 0);
-
-        //Remove hoqs sched core
-        hqos_detach_sched_core(hm, hqos_port_id);
-
-        hqos_port = hm->hqos_port_ptr_vec[hqos_port_id];
-
-        //port fifo deinit
-        hqos_port_fifo_deinit(&hm->hqos_port_fifo_vec[hqos_port_id]);
-
-        hqos_sched_port_free(hqos_port);
-
-        hqos_port = NULL;
+        vlib_worker_thread_barrier_release (hm->vlib_main);
+        hqos_sched_thread_resume (hm);
+        return VNET_API_ERROR_UNSPECIFIED;
     }
+
+    clib_bitmap_set_no_check(hm->hqos_port_bitmap, hqos_port_id, 0);
+    hqos_detach_sched_worker (hm, hqos_port_id);
+    vlib_worker_thread_barrier_release (hm->vlib_main);
+
+    hqos_detach_sched_thread (hm, hqos_port_id);
+    hqos_port = hm->hqos_port_ptr_vec[hqos_port_id];
+    hm->hqos_port_ptr_vec[hqos_port_id] = NULL;
+    hqos_sched_port_free (hqos_port);
+    hqos_sched_thread_resume (hm);
     return 0;
 }
 
@@ -1173,8 +1486,7 @@ int hqos_user_set_dscp_tc_map(u32 user_id, u8 dscp, u8 tc)
 
     user = pool_elt_at_index(hm->user_pool, user_id);
 
-    hash_set(user->dscp_to_tc, dscp, tc);
-    return 0;
+    return hqos_qos_map64_set (hm, &user->dscp_to_tc, dscp, tc);
 }
 
 int hqos_user_set_dscp_color_map(u32 user_id, u8 dscp, u8 color)
@@ -1190,8 +1502,7 @@ int hqos_user_set_dscp_color_map(u32 user_id, u8 dscp, u8 color)
 
     user = pool_elt_at_index(hm->user_pool, user_id);
 
-    hash_set(user->dscp_to_color, dscp, color);
-    return 0;
+    return hqos_qos_map64_set (hm, &user->dscp_to_color, dscp, color);
 }
 
 int hqos_user_set_dot1p_tc_map(u32 user_id, u8 dot1p, u8 tc)
@@ -1207,8 +1518,7 @@ int hqos_user_set_dot1p_tc_map(u32 user_id, u8 dot1p, u8 tc)
 
     user = pool_elt_at_index(hm->user_pool, user_id);
 
-    hash_set(user->dot1p_to_tc, dot1p, tc);
-    return 0;
+    return hqos_qos_map8_set (hm, &user->dot1p_to_tc, dot1p, tc);
 }
 
 int hqos_user_set_dot1p_color_map(u32 user_id, u8 dot1p, u8 color)
@@ -1224,8 +1534,7 @@ int hqos_user_set_dot1p_color_map(u32 user_id, u8 dot1p, u8 color)
 
     user = pool_elt_at_index(hm->user_pool, user_id);
 
-    hash_set(user->dot1p_to_color, dot1p, color);
-    return 0;
+    return hqos_qos_map8_set (hm, &user->dot1p_to_color, dot1p, color);
 }
 
 int hqos_user_set_mpls_exp_tc_map(u32 user_id, u8 mpls_exp, u8 tc)
@@ -1241,8 +1550,7 @@ int hqos_user_set_mpls_exp_tc_map(u32 user_id, u8 mpls_exp, u8 tc)
 
     user = pool_elt_at_index(hm->user_pool, user_id);
 
-    hash_set(user->mpls_exp_to_tc, mpls_exp, tc);
-    return 0;
+    return hqos_qos_map8_set (hm, &user->mpls_exp_to_tc, mpls_exp, tc);
 }
 
 int hqos_user_set_mpls_exp_color_map(u32 user_id, u8 mpls_exp, u8 color)
@@ -1258,8 +1566,7 @@ int hqos_user_set_mpls_exp_color_map(u32 user_id, u8 mpls_exp, u8 color)
 
     user = pool_elt_at_index(hm->user_pool, user_id);
 
-    hash_set(user->mpls_exp_to_color, mpls_exp, color);
-    return 0;
+    return hqos_qos_map8_set (hm, &user->mpls_exp_to_color, mpls_exp, color);
 }
 
 int hqos_user_remove_dscp_tc_map(u32 user_id)
@@ -1275,8 +1582,7 @@ int hqos_user_remove_dscp_tc_map(u32 user_id)
 
     user = pool_elt_at_index(hm->user_pool, user_id);
 
-    hash_free(user->dscp_to_tc);
-    user->dscp_to_tc = NULL;
+    hqos_qos_map64_remove (hm, &user->dscp_to_tc);
     return 0;
 }
 
@@ -1293,8 +1599,7 @@ int hqos_user_remove_dscp_color_map(u32 user_id)
 
     user = pool_elt_at_index(hm->user_pool, user_id);
 
-    hash_free(user->dscp_to_color);
-    user->dscp_to_color = NULL;
+    hqos_qos_map64_remove (hm, &user->dscp_to_color);
     return 0;
 }
 
@@ -1311,8 +1616,7 @@ int hqos_user_remove_dot1p_tc_map(u32 user_id)
 
     user = pool_elt_at_index(hm->user_pool, user_id);
 
-    hash_free(user->dot1p_to_tc);
-    user->dot1p_to_tc = NULL;
+    hqos_qos_map8_remove (hm, &user->dot1p_to_tc);
     return 0;
 }
 
@@ -1329,8 +1633,7 @@ int hqos_user_remove_dot1p_color_map(u32 user_id)
 
     user = pool_elt_at_index(hm->user_pool, user_id);
 
-    hash_free(user->dot1p_to_color);
-    user->dot1p_to_color = NULL;
+    hqos_qos_map8_remove (hm, &user->dot1p_to_color);
     return 0;
 }
 
@@ -1347,8 +1650,7 @@ int hqos_user_remove_mpls_exp_tc_map(u32 user_id)
 
     user = pool_elt_at_index(hm->user_pool, user_id);
 
-    hash_free(user->mpls_exp_to_tc);
-    user->mpls_exp_to_tc = NULL;
+    hqos_qos_map8_remove (hm, &user->mpls_exp_to_tc);
     return 0;
 }
 
@@ -1365,8 +1667,7 @@ int hqos_user_remove_mpls_exp_color_map(u32 user_id)
 
     user = pool_elt_at_index(hm->user_pool, user_id);
 
-    hash_free(user->mpls_exp_to_color);
-    user->mpls_exp_to_color = NULL;
+    hqos_qos_map8_remove (hm, &user->mpls_exp_to_color);
     return 0;
 }
 
@@ -1383,8 +1684,7 @@ int hqos_user_group_set_dscp_tc_map(u32 user_group_id, u8 dscp, u8 tc)
 
     user_group = pool_elt_at_index(hm->user_group_pool, user_group_id);
 
-    hash_set(user_group->dscp_to_tc, dscp, tc);
-    return 0;
+    return hqos_qos_map64_set (hm, &user_group->dscp_to_tc, dscp, tc);
 }
 
 int hqos_user_group_set_dscp_color_map(u32 user_group_id, u8 dscp, u8 color)
@@ -1400,8 +1700,7 @@ int hqos_user_group_set_dscp_color_map(u32 user_group_id, u8 dscp, u8 color)
 
     user_group = pool_elt_at_index(hm->user_group_pool, user_group_id);
 
-    hash_set(user_group->dscp_to_color, dscp, color);
-    return 0;
+    return hqos_qos_map64_set (hm, &user_group->dscp_to_color, dscp, color);
 }
 
 int hqos_user_group_set_dot1p_tc_map(u32 user_group_id, u8 dot1p, u8 tc)
@@ -1417,8 +1716,7 @@ int hqos_user_group_set_dot1p_tc_map(u32 user_group_id, u8 dot1p, u8 tc)
 
     user_group = pool_elt_at_index(hm->user_group_pool, user_group_id);
 
-    hash_set(user_group->dot1p_to_tc, dot1p, tc);
-    return 0;
+    return hqos_qos_map8_set (hm, &user_group->dot1p_to_tc, dot1p, tc);
 }
 
 int hqos_user_group_set_dot1p_color_map(u32 user_group_id, u8 dot1p, u8 color)
@@ -1434,8 +1732,7 @@ int hqos_user_group_set_dot1p_color_map(u32 user_group_id, u8 dot1p, u8 color)
 
     user_group = pool_elt_at_index(hm->user_group_pool, user_group_id);
 
-    hash_set(user_group->dot1p_to_color, dot1p, color);
-    return 0;
+    return hqos_qos_map8_set (hm, &user_group->dot1p_to_color, dot1p, color);
 }
 
 int hqos_user_group_set_mpls_exp_tc_map(u32 user_group_id, u8 mpls_exp, u8 tc)
@@ -1451,8 +1748,7 @@ int hqos_user_group_set_mpls_exp_tc_map(u32 user_group_id, u8 mpls_exp, u8 tc)
 
     user_group = pool_elt_at_index(hm->user_group_pool, user_group_id);
 
-    hash_set(user_group->mpls_exp_to_tc, mpls_exp, tc);
-    return 0;
+    return hqos_qos_map8_set (hm, &user_group->mpls_exp_to_tc, mpls_exp, tc);
 }
 
 int hqos_user_group_set_mpls_exp_color_map(u32 user_group_id, u8 mpls_exp, u8 color)
@@ -1468,8 +1764,7 @@ int hqos_user_group_set_mpls_exp_color_map(u32 user_group_id, u8 mpls_exp, u8 co
 
     user_group = pool_elt_at_index(hm->user_group_pool, user_group_id);
 
-    hash_set(user_group->mpls_exp_to_color, mpls_exp, color);
-    return 0;
+    return hqos_qos_map8_set (hm, &user_group->mpls_exp_to_color, mpls_exp, color);
 }
 
 int hqos_user_group_remove_dscp_tc_map(u32 user_group_id)
@@ -1485,8 +1780,7 @@ int hqos_user_group_remove_dscp_tc_map(u32 user_group_id)
 
     user_group = pool_elt_at_index(hm->user_group_pool, user_group_id);
 
-    hash_free(user_group->dscp_to_tc);
-    user_group->dscp_to_tc = NULL;
+    hqos_qos_map64_remove (hm, &user_group->dscp_to_tc);
     return 0;
 }
 
@@ -1503,8 +1797,7 @@ int hqos_user_group_remove_dscp_color_map(u32 user_group_id)
 
     user_group = pool_elt_at_index(hm->user_group_pool, user_group_id);
 
-    hash_free(user_group->dscp_to_color);
-    user_group->dscp_to_color = NULL;
+    hqos_qos_map64_remove (hm, &user_group->dscp_to_color);
     return 0;
 }
 
@@ -1521,8 +1814,7 @@ int hqos_user_group_remove_dot1p_tc_map(u32 user_group_id)
 
     user_group = pool_elt_at_index(hm->user_group_pool, user_group_id);
 
-    hash_free(user_group->dot1p_to_tc);
-    user_group->dot1p_to_tc = NULL;
+    hqos_qos_map8_remove (hm, &user_group->dot1p_to_tc);
     return 0;
 }
 
@@ -1539,8 +1831,7 @@ int hqos_user_group_remove_dot1p_color_map(u32 user_group_id)
 
     user_group = pool_elt_at_index(hm->user_group_pool, user_group_id);
 
-    hash_free(user_group->dot1p_to_color);
-    user_group->dot1p_to_color = NULL;
+    hqos_qos_map8_remove (hm, &user_group->dot1p_to_color);
     return 0;
 }
 
@@ -1557,8 +1848,7 @@ int hqos_user_group_remove_mpls_exp_tc_map(u32 user_group_id)
 
     user_group = pool_elt_at_index(hm->user_group_pool, user_group_id);
 
-    hash_free(user_group->mpls_exp_to_tc);
-    user_group->mpls_exp_to_tc = NULL;
+    hqos_qos_map8_remove (hm, &user_group->mpls_exp_to_tc);
     return 0;
 }
 
@@ -1575,8 +1865,7 @@ int hqos_user_group_remove_mpls_exp_color_map(u32 user_group_id)
 
     user_group = pool_elt_at_index(hm->user_group_pool, user_group_id);
 
-    hash_free(user_group->mpls_exp_to_color);
-    user_group->mpls_exp_to_color = NULL;
+    hqos_qos_map8_remove (hm, &user_group->mpls_exp_to_color);
     return 0;
 }
 
@@ -1602,7 +1891,7 @@ hqos_hw_interface_add_del (vnet_main_t * vnm, u32 hw_if_index, u32 is_add)
         memset(intf_hqos_map, 0, sizeof(hqos_interface_hqos_mapping_t));
         intf_hqos_map->hqos_port_id = (~0);
 
-        /* Register the tx node of hw into the post-processing node */ 
+        /* Register hardware TX with postprocess and fused scheduler. */
         hw = vnet_get_hw_interface(vnm, hw_if_index);
 
         char *tx_node_name = (char *)format(0, "%v-tx", hw->name);
@@ -1613,18 +1902,31 @@ hqos_hw_interface_add_del (vnet_main_t * vnm, u32 hw_if_index, u32 is_add)
             next_index = vlib_node_add_next(vnm->vlib_main, hqos_postprocess_node.index, tx_node->index);
             vec_validate(hm->sw_if_tx_node_next_index, hw->sw_if_index);
             hm->sw_if_tx_node_next_index[hw->sw_if_index] = next_index;
+            next_index = vlib_node_add_next(vnm->vlib_main, hqos_sched_node.index, tx_node->index);
+            vec_validate(hm->sw_if_sched_tx_node_next_index, hw->sw_if_index);
+            hm->sw_if_sched_tx_node_next_index[hw->sw_if_index] = next_index;
         }
     }
     else
     {
         intf_hqos_map = vec_elt_at_index(hm->interface_mapping_vec, hw_if_index);
-        hash_free(intf_hqos_map->user_group_id_to_hqos_subport_id);
-        hash_free(intf_hqos_map->user_id_to_hqos_pipe_id);
-
-        /* Reset Register the tx node of hw into the post-processing node */
         hw = vnet_get_hw_interface(vnm, hw_if_index);
+        vlib_worker_thread_barrier_sync (hm->vlib_main);
+        clib_mem_free (intf_hqos_map->user_group_id_to_hqos_subport_id);
+        intf_hqos_map->user_group_id_to_hqos_subport_id = NULL;
+        hash_free(intf_hqos_map->user_id_to_hqos_pipe_id);
+        intf_hqos_map->user_id_to_hqos_pipe_id = NULL;
+        hash_free(intf_hqos_map->hqos_pipe_id_to_user_id);
+        intf_hqos_map->hqos_pipe_id_to_user_id = NULL;
+        hash_free(hw->user_to_ugroup);
+        hw->user_to_ugroup = NULL;
+        vlib_worker_thread_barrier_release (hm->vlib_main);
+
+        /* Clear postprocess and fused scheduler TX next indices. */
         vec_validate(hm->sw_if_tx_node_next_index, hw->sw_if_index);
         hm->sw_if_tx_node_next_index[hw->sw_if_index] = 0;
+        vec_validate(hm->sw_if_sched_tx_node_next_index, hw->sw_if_index);
+        hm->sw_if_sched_tx_node_next_index[hw->sw_if_index] = 0;
     }
 
     return 0;
@@ -1696,7 +1998,14 @@ hqos_init (vlib_main_t * vm)
     /*
      * core mapping
      */
-    vec_validate(hm->hqos_thread_worker_refcnt, tm->n_vlib_mains);
+    vec_validate(hm->hqos_thread_worker_refcnt, tm->n_thread_stacks - 1);
+    vec_zero (hm->hqos_thread_worker_refcnt);
+    vec_validate (hm->hqos_sched_worker_ports, tm->n_thread_stacks - 1);
+    vec_zero (hm->hqos_sched_worker_ports);
+    vec_validate (hm->hqos_postprocess_worker_ports, tm->n_thread_stacks - 1);
+    vec_zero (hm->hqos_postprocess_worker_ports);
+    vec_validate (hm->hqos_sched_thread_pause_ack, tm->n_thread_stacks - 1);
+    vec_zero (hm->hqos_sched_thread_pause_ack);
     /* 
      * find out which dedicated cpus will be used for hqos sched thread 
      */
