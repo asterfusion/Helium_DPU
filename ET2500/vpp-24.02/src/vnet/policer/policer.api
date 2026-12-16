@@ -218,6 +218,28 @@ define policer_bulk_add_del_reply
   vl_api_policer_bulk_result_t results[count];
 };
 
+typedef policer_bulk_update_entry
+{
+  u32 policer_index;
+  vl_api_policer_config_t infos;
+};
+
+define policer_bulk_update
+{
+  u32 client_index;
+  u32 context;
+  u32 count;
+  vl_api_policer_bulk_update_entry_t entries[count];
+};
+
+define policer_bulk_update_reply
+{
+  u32 context;
+  i32 retval;
+  u32 count;
+  vl_api_policer_bulk_result_t results[count];
+};
+
 /** \brief Get list of policers
     @param client_index - opaque cookie to identify the sender
     @param context - sender context, to match reply w/ request

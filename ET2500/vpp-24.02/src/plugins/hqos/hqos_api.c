@@ -551,6 +551,293 @@ vl_api_hqos_subport_pipe_profile_update_t_handler (vl_api_hqos_subport_pipe_prof
 }
 
 static void
+vl_api_hqos_pipe_profile_bulk_update_t_handler (
+  vl_api_hqos_pipe_profile_bulk_update_t *mp)
+{
+  hqos_main_t *hm = &hqos_main;
+  vl_api_hqos_pipe_profile_bulk_update_reply_t *rmp;
+  vl_api_hqos_user_bulk_result_t *results = NULL;
+  u32 count = ntohl (mp->count);
+  int rv = 0;
+  u32 i;
+
+  if (count == 0 || count > 128)
+    {
+      rv = VNET_API_ERROR_INVALID_VALUE;
+      count = 0;
+    }
+  else
+    {
+      results = clib_mem_alloc (count * sizeof (*results));
+      if (!results)
+        {
+          rv = VNET_API_ERROR_UNSPECIFIED;
+          count = 0;
+        }
+      else
+        {
+          clib_memset (results, 0, count * sizeof (*results));
+          for (i = 0; i < count; i++)
+            {
+              vl_api_hqos_pipe_profile_bulk_update_entry_t *entry = &mp->entries[i];
+              u64 tc_rate[HQOS_SCHED_TRAFFIC_CLASSES_PER_PIPE];
+              u32 pipe_id = ntohl (entry->hqos_pipe_profile_id);
+              int item_rv;
+              u32 tc;
+
+              for (tc = 0; tc < HQOS_SCHED_TRAFFIC_CLASSES_PER_PIPE; tc++)
+                tc_rate[tc] = clib_net_to_host_u64 (entry->tc_rate[tc]);
+              item_rv = hqos_subport_pipe_profile_update (
+                ntohl (entry->hqos_port_id), ntohl (entry->hqos_subport_id),
+                pipe_id, clib_net_to_host_u64 (entry->tb_rate),
+                clib_net_to_host_u64 (entry->tb_size), tc_rate,
+                clib_net_to_host_u64 (entry->tc_period), entry->tc_ov_weight,
+                entry->wrr_weight);
+              results[i].retval = htonl (item_rv);
+              results[i].user_id = htonl (pipe_id);
+              if (item_rv != 0 && rv == 0)
+                rv = item_rv;
+            }
+        }
+    }
+
+  /* *INDENT-OFF* */
+  REPLY_MACRO3 (VL_API_HQOS_PIPE_PROFILE_BULK_UPDATE_REPLY,
+                count * sizeof (vl_api_hqos_user_bulk_result_t),
+  ({
+    rmp->count = htonl (count);
+    for (i = 0; i < count; i++)
+      {
+        rmp->results[i].retval = results[i].retval;
+        rmp->results[i].user_id = results[i].user_id;
+      }
+  }));
+  /* *INDENT-ON* */
+
+  if (results)
+    clib_mem_free (results);
+}
+
+static int
+hqos_user_replace_qos_map (u32 user_id, u32 map_type, u32 count,
+                           const u8 *keys, const u8 *values)
+{
+  hqos_main_t *hm = &hqos_main;
+  hqos_user_t *user;
+  u32 limit;
+  u32 i;
+
+  if (map_type > 5 || pool_is_free_index (hm->user_pool, user_id))
+    return VNET_API_ERROR_INVALID_VALUE;
+  limit = map_type < 2 ? 64 : 8;
+  if (count > limit)
+    return VNET_API_ERROR_INVALID_VALUE;
+  user = pool_elt_at_index (hm->user_pool, user_id);
+
+  if (map_type < 2)
+    {
+      hqos_qos_map64_t *replacement = NULL, *old;
+      hqos_qos_map64_t **target = map_type == 0
+        ? &user->dscp_to_tc : &user->dscp_to_color;
+      u64 seen = 0;
+
+      if (count)
+        {
+          replacement = clib_mem_alloc_aligned (sizeof (*replacement),
+                                                CLIB_CACHE_LINE_BYTES);
+          if (!replacement)
+            return VNET_API_ERROR_UNSPECIFIED;
+          clib_memset (replacement, 0, sizeof (*replacement));
+        }
+      for (i = 0; i < count; i++)
+        {
+          if (keys[i] >= 64 || (seen & (1ULL << keys[i])))
+            {
+              clib_mem_free (replacement);
+              return VNET_API_ERROR_INVALID_VALUE;
+            }
+          seen |= 1ULL << keys[i];
+          replacement->values[keys[i]] = values[i];
+          replacement->configured |= 1ULL << keys[i];
+        }
+      vlib_worker_thread_barrier_sync (hm->vlib_main);
+      old = *target;
+      *target = replacement;
+      vlib_worker_thread_barrier_release (hm->vlib_main);
+      if (old)
+        clib_mem_free (old);
+    }
+  else
+    {
+      hqos_qos_map8_t *replacement = NULL, *old;
+      hqos_qos_map8_t **target;
+      u8 seen = 0;
+
+      switch (map_type)
+        {
+        case 2:
+          target = &user->dot1p_to_tc;
+          break;
+        case 3:
+          target = &user->dot1p_to_color;
+          break;
+        case 4:
+          target = &user->mpls_exp_to_tc;
+          break;
+        default:
+          target = &user->mpls_exp_to_color;
+          break;
+        }
+      if (count)
+        {
+          replacement = clib_mem_alloc_aligned (sizeof (*replacement),
+                                                CLIB_CACHE_LINE_BYTES);
+          if (!replacement)
+            return VNET_API_ERROR_UNSPECIFIED;
+          clib_memset (replacement, 0, sizeof (*replacement));
+        }
+      for (i = 0; i < count; i++)
+        {
+          if (keys[i] >= 8 || (seen & (1U << keys[i])))
+            {
+              clib_mem_free (replacement);
+              return VNET_API_ERROR_INVALID_VALUE;
+            }
+          seen |= 1U << keys[i];
+          replacement->values[keys[i]] = values[i];
+          replacement->configured |= 1U << keys[i];
+        }
+      vlib_worker_thread_barrier_sync (hm->vlib_main);
+      old = *target;
+      *target = replacement;
+      vlib_worker_thread_barrier_release (hm->vlib_main);
+      if (old)
+        clib_mem_free (old);
+    }
+  return 0;
+}
+
+static void
+vl_api_hqos_user_bulk_replace_qos_map_t_handler (
+  vl_api_hqos_user_bulk_replace_qos_map_t *mp)
+{
+  hqos_main_t *hm = &hqos_main;
+  vl_api_hqos_user_bulk_replace_qos_map_reply_t *rmp;
+  vl_api_hqos_user_bulk_result_t *results = NULL;
+  u32 count = ntohl (mp->count);
+  int rv = 0;
+  u32 i;
+
+  if (count == 0 || count > 128)
+    {
+      rv = VNET_API_ERROR_INVALID_VALUE;
+      count = 0;
+    }
+  else
+    {
+      results = clib_mem_alloc (count * sizeof (*results));
+      if (!results)
+        {
+          rv = VNET_API_ERROR_UNSPECIFIED;
+          REPLY_MACRO3 (VL_API_HQOS_USER_BULK_REPLACE_QOS_MAP_REPLY, 0,
+          ({
+            rmp->count = htonl (0);
+          }));
+          return;
+        }
+      clib_memset (results, 0, count * sizeof (*results));
+      for (i = 0; i < count; i++)
+        {
+          vl_api_hqos_user_qos_map_bulk_entry_t *entry = &mp->entries[i];
+          u32 user_id = ntohl (entry->user_id);
+          int item_rv = hqos_user_replace_qos_map (
+            user_id, ntohl (entry->map_type), ntohl (entry->count),
+            entry->keys, entry->values);
+          results[i].retval = htonl (item_rv);
+          results[i].user_id = htonl (user_id);
+          if (item_rv != 0 && rv == 0)
+            rv = item_rv;
+        }
+    }
+
+  /* *INDENT-OFF* */
+  REPLY_MACRO3 (VL_API_HQOS_USER_BULK_REPLACE_QOS_MAP_REPLY,
+                count * sizeof (vl_api_hqos_user_bulk_result_t),
+  ({
+    rmp->count = htonl (count);
+    for (i = 0; i < count; i++)
+      {
+        rmp->results[i].retval = results[i].retval;
+        rmp->results[i].user_id = results[i].user_id;
+      }
+  }));
+  /* *INDENT-ON* */
+
+  if (results)
+    clib_mem_free (results);
+}
+
+static void
+vl_api_hqos_user_bulk_update_queue_mode_t_handler (
+  vl_api_hqos_user_bulk_update_queue_mode_t *mp)
+{
+  hqos_main_t *hm = &hqos_main;
+  vl_api_hqos_user_bulk_update_queue_mode_reply_t *rmp;
+  vl_api_hqos_user_bulk_result_t *results = NULL;
+  u32 count = ntohl (mp->count);
+  int rv = 0;
+  u32 i;
+
+  if (count == 0 || count > 128)
+    {
+      rv = VNET_API_ERROR_INVALID_VALUE;
+      count = 0;
+    }
+  else
+    {
+      results = clib_mem_alloc (count * sizeof (*results));
+      if (!results)
+        {
+          rv = VNET_API_ERROR_UNSPECIFIED;
+          REPLY_MACRO3 (VL_API_HQOS_USER_BULK_UPDATE_QUEUE_MODE_REPLY, 0,
+          ({
+            rmp->count = htonl (0);
+          }));
+          return;
+        }
+      clib_memset (results, 0, count * sizeof (*results));
+      for (i = 0; i < count; i++)
+        {
+          vl_api_hqos_user_queue_mode_bulk_entry_t *entry = &mp->entries[i];
+          u32 user_id = ntohl (entry->user_id);
+          int item_rv = hqos_user_update_queue_mode (
+            user_id, ntohl (entry->tc_queue_id), entry->is_dwrr,
+            entry->weight);
+          results[i].retval = htonl (item_rv);
+          results[i].user_id = htonl (user_id);
+          if (item_rv != 0 && rv == 0)
+            rv = item_rv;
+        }
+    }
+
+  /* *INDENT-OFF* */
+  REPLY_MACRO3 (VL_API_HQOS_USER_BULK_UPDATE_QUEUE_MODE_REPLY,
+                count * sizeof (vl_api_hqos_user_bulk_result_t),
+  ({
+    rmp->count = htonl (count);
+    for (i = 0; i < count; i++)
+      {
+        rmp->results[i].retval = results[i].retval;
+        rmp->results[i].user_id = results[i].user_id;
+      }
+  }));
+  /* *INDENT-ON* */
+
+  if (results)
+    clib_mem_free (results);
+}
+
+static void
 vl_api_hqos_subport_pipe_update_profile_t_handler (vl_api_hqos_subport_pipe_update_profile_t * mp)
 {
     hqos_main_t *hm = &hqos_main;

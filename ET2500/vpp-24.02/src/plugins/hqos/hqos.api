@@ -465,6 +465,84 @@ autoreply define hqos_subport_pipe_profile_update
     u8  wrr_weight[8];
 };
 
+typedef hqos_pipe_profile_bulk_update_entry
+{
+    u32 hqos_port_id;
+    u32 hqos_subport_id;
+    u32 hqos_pipe_profile_id;
+    u64 tb_rate;
+    u64 tb_size;
+    u64 tc_period;
+    u64 tc_rate[9];
+    u8 tc_ov_weight;
+    u8 wrr_weight[8];
+};
+
+define hqos_pipe_profile_bulk_update
+{
+    u32 client_index;
+    u32 context;
+    u32 count;
+    vl_api_hqos_pipe_profile_bulk_update_entry_t entries[count];
+};
+
+define hqos_pipe_profile_bulk_update_reply
+{
+    u32 context;
+    i32 retval;
+    u32 count;
+    vl_api_hqos_user_bulk_result_t results[count];
+};
+
+typedef hqos_user_qos_map_bulk_entry
+{
+    u32 user_id;
+    u32 map_type;
+    u32 count;
+    u8 keys[64];
+    u8 values[64];
+};
+
+define hqos_user_bulk_replace_qos_map
+{
+    u32 client_index;
+    u32 context;
+    u32 count;
+    vl_api_hqos_user_qos_map_bulk_entry_t entries[count];
+};
+
+define hqos_user_bulk_replace_qos_map_reply
+{
+    u32 context;
+    i32 retval;
+    u32 count;
+    vl_api_hqos_user_bulk_result_t results[count];
+};
+
+typedef hqos_user_queue_mode_bulk_entry
+{
+    u32 user_id;
+    u32 tc_queue_id;
+    bool is_dwrr;
+    u8 weight;
+};
+
+define hqos_user_bulk_update_queue_mode
+{
+    u32 client_index;
+    u32 context;
+    u32 count;
+    vl_api_hqos_user_queue_mode_bulk_entry_t entries[count];
+};
+
+define hqos_user_bulk_update_queue_mode_reply
+{
+    u32 context;
+    i32 retval;
+    u32 count;
+    vl_api_hqos_user_bulk_result_t results[count];
+};
+
 /** \brief HQOS pipe profile update
     @param client_index - opaque cookie to identify the sender
     @param context - sender context, to match reply w/ request

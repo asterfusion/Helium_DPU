@@ -193,6 +193,66 @@ vl_api_policer_bulk_add_del_t_handler (vl_api_policer_bulk_add_del_t *mp)
 }
 
 static void
+vl_api_policer_bulk_update_t_handler (vl_api_policer_bulk_update_t *mp)
+{
+  vlib_main_t *vm = vlib_get_main ();
+  vl_api_policer_bulk_update_reply_t *rmp;
+  vl_api_policer_bulk_result_t *results = NULL;
+  u32 count = ntohl (mp->count);
+  int rv = 0;
+  u32 i;
+
+  if (count == 0 || count > 128)
+    {
+      rv = VNET_API_ERROR_INVALID_VALUE;
+      count = 0;
+    }
+  else
+    {
+      results = clib_mem_alloc (count * sizeof (*results));
+      if (!results)
+        {
+          rv = VNET_API_ERROR_UNSPECIFIED;
+          count = 0;
+        }
+      else
+        {
+          clib_memset (results, 0, count * sizeof (*results));
+          for (i = 0; i < count; i++)
+            {
+              vl_api_policer_bulk_update_entry_t *entry = &mp->entries[i];
+              qos_pol_cfg_params_st cfg;
+              u32 policer_index = ntohl (entry->policer_index);
+              int item_rv;
+
+              policer_set_configuration (&cfg, &entry->infos);
+              item_rv = policer_update (vm, policer_index, &cfg);
+              results[i].retval = htonl (item_rv);
+              results[i].policer_index = item_rv == 0 ? htonl (policer_index) : ~0;
+              if (item_rv != 0 && rv == 0)
+                rv = item_rv;
+            }
+        }
+    }
+
+  /* *INDENT-OFF* */
+  REPLY_MACRO3 (VL_API_POLICER_BULK_UPDATE_REPLY,
+                count * sizeof (vl_api_policer_bulk_result_t),
+  ({
+    rmp->count = htonl (count);
+    for (i = 0; i < count; i++)
+      {
+        rmp->results[i].retval = results[i].retval;
+        rmp->results[i].policer_index = results[i].policer_index;
+      }
+  }));
+  /* *INDENT-ON* */
+
+  if (results)
+    clib_mem_free (results);
+}
+
+static void
 vl_api_policer_add_t_handler (vl_api_policer_add_t *mp)
 {
   vlib_main_t *vm = vlib_get_main ();
