@@ -133,6 +133,66 @@ vl_api_ipoe_session_set_hqos_user_t_handler (
 }
 
 static void
+vl_api_ipoe_session_qos_batch_t_handler (
+  vl_api_ipoe_session_qos_batch_t *mp)
+{
+  ipoe_main_t *im = &ipoe_main;
+  vl_api_ipoe_session_qos_batch_reply_t *rmp;
+  u32 count = ntohl (mp->count);
+  i32 *item_errors = NULL;
+  int rv = 0;
+
+  if (count > 0)
+    vec_validate_init_empty (item_errors, count - 1, 0);
+
+  for (u32 i = 0; i < count; i++)
+    {
+      vl_api_ipoe_session_qos_entry_t *e = &mp->entries[i];
+      u64 index = clib_net_to_host_u64 (e->index);
+      u32 binding_index = ntohl (e->binding_index);
+      uword *p = hash_get (im->session_by_index, (uword) index);
+      ipoe_session_t *session;
+
+      if (!p || pool_is_free_index (im->sessions, p[0]))
+	{
+	  item_errors[i] = IPOE_ERROR_NO_SUCH_ENTRY;
+	}
+      else
+	{
+	  session = pool_elt_at_index (im->sessions, p[0]);
+	  if (e->direction == 0)
+	    item_errors[i] = ipoe_session_set_policer (
+	      index, e->apply ? binding_index : ~0u,
+	      session->downstream_policer_index);
+	  else if (e->direction == 1)
+	    item_errors[i] = ipoe_session_set_policer (
+	      index, session->upstream_policer_index,
+	      e->apply ? binding_index : ~0u);
+	  else if (e->direction == 2)
+	    item_errors[i] = ipoe_session_set_hqos_user (
+	      index, binding_index, e->apply);
+	  else
+	    item_errors[i] = IPOE_ERROR_INVALID_VALUE;
+	}
+
+      if (item_errors[i] != 0 && rv == 0)
+	rv = item_errors[i];
+    }
+
+  /* *INDENT-OFF* */
+  REPLY_MACRO3 (VL_API_IPOE_SESSION_QOS_BATCH_REPLY,
+                count * sizeof (vl_api_ipoe_session_qos_result_t),
+  ({
+    rmp->count = htonl (count);
+    for (u32 i = 0; i < count; i++)
+      rmp->results[i].retval = htonl (item_errors[i]);
+  }));
+  /* *INDENT-ON* */
+
+  vec_free (item_errors);
+}
+
+static void
 ipoe_api_decode_qinq_route (u32 route_id, u32 table_id,
 			    const vl_api_ip4_address_t user_ip4,
 			    u32 sw_if_index, ipoe_qinq_route_t *route)

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-option version = "1.5.0";
+option version = "1.6.0";
 
 import "vnet/interface_types.api";
 import "vnet/ip/ip_types.api";
@@ -197,6 +197,35 @@ autoreply define ipoe_session_set_hqos_user
   u64 index;
   u32 user_id;
   bool enable;
+};
+
+typedef ipoe_session_qos_entry
+{
+  u64 index;
+  u8 direction;
+  u32 binding_index;
+  bool apply;
+};
+
+typedef ipoe_session_qos_result
+{
+  i32 retval;
+};
+
+define ipoe_session_qos_batch
+{
+  u32 client_index;
+  u32 context;
+  u32 count;
+  vl_api_ipoe_session_qos_entry_t entries[count];
+};
+
+define ipoe_session_qos_batch_reply
+{
+  u32 context;
+  i32 retval;
+  u32 count;
+  vl_api_ipoe_session_qos_result_t results[count];
 };
 
 autoreply define ipoe_qinq_route_add
