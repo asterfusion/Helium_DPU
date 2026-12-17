@@ -64,6 +64,42 @@ typedef enum _hqos_tc_queue_mode
     HQOS_TC_QUEUE_MODE_CNT,
 }__attribute__ ((__packed__)) hqos_tc_queue_mode_e;
 
+typedef struct
+{
+    u8 values[64];
+    u64 configured;
+} hqos_qos_map64_t;
+
+typedef struct
+{
+    u8 values[8];
+    u8 configured;
+} hqos_qos_map8_t;
+
+typedef struct
+{
+    u32 values[HQOS_MAX_USER_GROUP];
+    u64 configured[HQOS_MAX_USER_GROUP / 64];
+} hqos_subport_map_t;
+
+static_always_inline u8
+hqos_qos_map64_get (const hqos_qos_map64_t *map, u8 key)
+{
+    return map ? map->values[key] : 0;
+}
+
+static_always_inline u8
+hqos_qos_map8_get (const hqos_qos_map8_t *map, u8 key)
+{
+    return map && key < 8 ? map->values[key] : 0;
+}
+
+static_always_inline u32
+hqos_subport_map_get (const hqos_subport_map_t *map, u32 group)
+{
+    return map && group < HQOS_MAX_USER_GROUP ? map->values[group] : 0;
+}
+
 typedef struct _hqos_user
 {
     u32 user_id;
@@ -83,20 +119,20 @@ typedef struct _hqos_user
      */
     hqos_tc_queue_mode_e tc_queue_mode[HQOS_SCHED_BE_QUEUES_PER_PIPE];
 
-    /* Hash table for dscp to tc mapping. */
-    uword* dscp_to_tc;
-    /* Hash table for dscp to color mapping. */
-    uword* dscp_to_color;
+    /* Direct table for dscp to tc mapping. */
+    hqos_qos_map64_t *dscp_to_tc;
+    /* Direct table for dscp to color mapping. */
+    hqos_qos_map64_t *dscp_to_color;
 
-    /* Hash table for dot1p to tc mapping. */
-    uword* dot1p_to_tc;
-    /* Hash table for dot1p to color mapping. */
-    uword* dot1p_to_color;
+    /* Direct table for dot1p to tc mapping. */
+    hqos_qos_map8_t *dot1p_to_tc;
+    /* Direct table for dot1p to color mapping. */
+    hqos_qos_map8_t *dot1p_to_color;
 
-    /* Hash table for mpls exp to tc mapping. */
-    uword* mpls_exp_to_tc;
-    /* Hash table for mpls exp to color mapping. */
-    uword* mpls_exp_to_color;
+    /* Direct table for mpls exp to tc mapping. */
+    hqos_qos_map8_t *mpls_exp_to_tc;
+    /* Direct table for mpls exp to color mapping. */
+    hqos_qos_map8_t *mpls_exp_to_color;
 
     CLIB_CACHE_LINE_ALIGN_MARK(cacheline0);
 
@@ -114,20 +150,20 @@ typedef struct _hqos_user_group
 {
     u32 user_group_id;
 
-    /* Hash table for dscp to tc mapping. */
-    uword* dscp_to_tc;
-    /* Hash table for dscp to color mapping. */
-    uword* dscp_to_color;
+    /* Direct table for dscp to tc mapping. */
+    hqos_qos_map64_t *dscp_to_tc;
+    /* Direct table for dscp to color mapping. */
+    hqos_qos_map64_t *dscp_to_color;
 
-    /* Hash table for dot1p to tc mapping. */
-    uword* dot1p_to_tc;
-    /* Hash table for dot1p to color mapping. */
-    uword* dot1p_to_color;
+    /* Direct table for dot1p to tc mapping. */
+    hqos_qos_map8_t *dot1p_to_tc;
+    /* Direct table for dot1p to color mapping. */
+    hqos_qos_map8_t *dot1p_to_color;
 
-    /* Hash table for mpls exp to tc mapping. */
-    uword* mpls_exp_to_tc;
-    /* Hash table for mpls exp to color mapping. */
-    uword* mpls_exp_to_color;
+    /* Direct table for mpls exp to tc mapping. */
+    hqos_qos_map8_t *mpls_exp_to_tc;
+    /* Direct table for mpls exp to color mapping. */
+    hqos_qos_map8_t *mpls_exp_to_color;
 
     CLIB_CACHE_LINE_ALIGN_MARK(cacheline0);
 
@@ -147,8 +183,7 @@ typedef struct _hqos_interface_hqos_mapping
 {
     u32 hqos_port_id;
 
-    /* hash by user mapping*/
-    uword *user_group_id_to_hqos_subport_id;
+    hqos_subport_map_t *user_group_id_to_hqos_subport_id;
     uword *user_id_to_hqos_pipe_id;
     uword *hqos_pipe_id_to_user_id;
 
@@ -158,6 +193,10 @@ typedef struct _hqos_port_fifo
 {
     hqos_fifo_t *in_fifo;
     hqos_fifo_t *out_fifo;
+    vlib_buffer_t **enqueue_pkts;
+    vlib_buffer_t **dequeue_pkts;
+    u32 *free_buffer_indices;
+    void *scratch;
 
 } hqos_port_fifo_t;
 
@@ -199,14 +238,20 @@ typedef struct _hqos_main
     u32 hqos_sched_thread_first;
     u32 hqos_sched_thread_num;
     u32 *hqos_port_sched_mapping_thread;
+    u32 hqos_sched_thread_pause_generation;
+    u32 hqos_sched_thread_pause_request;
+    u32 *hqos_sched_thread_pause_ack;
 
     /* Hqos sched worker bind info */
     u32 hqos_sched_worker_first;
     u32 hqos_sched_worker_num;
     u32 *hqos_port_sched_mapping_worker;
+    u32 **hqos_sched_worker_ports;
+    u32 **hqos_postprocess_worker_ports;
 
-    /* Hqos PostProcess next_index recored */
+    /* Hqos postprocess and fused scheduler TX next indices */
     u16 *sw_if_tx_node_next_index;
+    u16 *sw_if_sched_tx_node_next_index;
 
     /* Hqos port drop counter */
     hqos_combined_counter_t *hqos_port_enqueue_drop;
@@ -289,6 +334,7 @@ int hqos_port_add(u64 port_rate,
                   u32 n_default_subport_max_pipe_profiles,
                   u32 n_queue_size,
                   u32 mtu, u32 frame_overhead,
+                  u32 n_sched_burst_size,
                   u32 *hqos_port_id);
 int hqos_port_del(u32 hqos_port_id);
 int hqos_user_update_queue_mode(u32 user_id, u32 tc_queue_id, bool is_dwrr, u8 weight);
@@ -392,4 +438,7 @@ u8 hqos_user_group_check_ip6_range(u32 hqos_user_group_id, ip6_address_t *ip, u3
 /* node */
 extern vlib_node_registration_t hqos_sched_node;
 extern vlib_node_registration_t hqos_postprocess_node;
+void hqos_postprocess_tx_burst (vlib_main_t *vm, vlib_node_runtime_t *node,
+                                vlib_buffer_t **buffers, u32 count,
+                                u16 *tx_next_by_swif);
 #endif /* included_hqos_h */

@@ -19,7 +19,7 @@
     used to control the hqos plugin
 */
 
-option version = "1.0.0";
+option version = "1.1.0";
 
 import "vnet/ip/ip_types.api";
 import "vnet/interface_types.api";
@@ -56,6 +56,49 @@ autoreply define hqos_user_del
     u32 client_index;
     u32 context;
     u32 user_id;
+};
+
+typedef hqos_user_bulk_entry
+{
+    string tag[32];
+};
+
+typedef hqos_user_bulk_result
+{
+    i32 retval;
+    u32 user_id;
+};
+
+define hqos_user_bulk_add
+{
+    u32 client_index;
+    u32 context;
+    u32 count;
+    vl_api_hqos_user_bulk_entry_t entries[count];
+};
+
+define hqos_user_bulk_add_reply
+{
+    u32 context;
+    i32 retval;
+    u32 count;
+    vl_api_hqos_user_bulk_result_t results[count];
+};
+
+define hqos_user_bulk_del
+{
+    u32 client_index;
+    u32 context;
+    u32 count;
+    u32 user_ids[count];
+};
+
+define hqos_user_bulk_del_reply
+{
+    u32 context;
+    i32 retval;
+    u32 count;
+    vl_api_hqos_user_bulk_result_t results[count];
 };
 
 
@@ -227,6 +270,7 @@ autoreply define hqos_interface_enable_disable
     @param frame_overhead - Framing overhead per packet (measured in bytes)
     @param n_default_subport_pipes_enabled - Enabled pipes in default subport 0; 0 uses n_pipes_per_subport
     @param n_default_subport_max_pipe_profiles - Max pipe profiles in default subport 0; 0 uses n_pipes_per_subport
+    @param n_sched_burst_size - Maximum packets per scheduler burst; valid range is 1..VLIB_FRAME_SIZE
 */
 define hqos_port_add
 {
@@ -241,6 +285,7 @@ define hqos_port_add
     u32 frame_overhead;
     u32 n_default_subport_pipes_enabled [default=0];
     u32 n_default_subport_max_pipe_profiles [default=0];
+    u32 n_sched_burst_size [default=64];
 };
 
 define hqos_port_add_reply
@@ -418,6 +463,84 @@ autoreply define hqos_subport_pipe_profile_update
     u64 tc_rate[9];
     u8  tc_ov_weight;
     u8  wrr_weight[8];
+};
+
+typedef hqos_pipe_profile_bulk_update_entry
+{
+    u32 hqos_port_id;
+    u32 hqos_subport_id;
+    u32 hqos_pipe_profile_id;
+    u64 tb_rate;
+    u64 tb_size;
+    u64 tc_period;
+    u64 tc_rate[9];
+    u8 tc_ov_weight;
+    u8 wrr_weight[8];
+};
+
+define hqos_pipe_profile_bulk_update
+{
+    u32 client_index;
+    u32 context;
+    u32 count;
+    vl_api_hqos_pipe_profile_bulk_update_entry_t entries[count];
+};
+
+define hqos_pipe_profile_bulk_update_reply
+{
+    u32 context;
+    i32 retval;
+    u32 count;
+    vl_api_hqos_user_bulk_result_t results[count];
+};
+
+typedef hqos_user_qos_map_bulk_entry
+{
+    u32 user_id;
+    u32 map_type;
+    u32 count;
+    u8 keys[64];
+    u8 values[64];
+};
+
+define hqos_user_bulk_replace_qos_map
+{
+    u32 client_index;
+    u32 context;
+    u32 count;
+    vl_api_hqos_user_qos_map_bulk_entry_t entries[count];
+};
+
+define hqos_user_bulk_replace_qos_map_reply
+{
+    u32 context;
+    i32 retval;
+    u32 count;
+    vl_api_hqos_user_bulk_result_t results[count];
+};
+
+typedef hqos_user_queue_mode_bulk_entry
+{
+    u32 user_id;
+    u32 tc_queue_id;
+    bool is_dwrr;
+    u8 weight;
+};
+
+define hqos_user_bulk_update_queue_mode
+{
+    u32 client_index;
+    u32 context;
+    u32 count;
+    vl_api_hqos_user_queue_mode_bulk_entry_t entries[count];
+};
+
+define hqos_user_bulk_update_queue_mode_reply
+{
+    u32 context;
+    i32 retval;
+    u32 count;
+    vl_api_hqos_user_bulk_result_t results[count];
 };
 
 /** \brief HQOS pipe profile update
@@ -908,6 +1031,12 @@ counters hqos {
     type counter64;
     units "packets";
     description "into hqos scheduler queue full";
+  };
+  no_tx_queue {
+    severity error;
+    type counter64;
+    units "packets";
+    description "no tx queue";
   };
 };
 

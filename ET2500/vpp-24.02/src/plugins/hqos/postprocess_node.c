@@ -278,12 +278,57 @@ hqos_enqueue_to_tx (vlib_main_t *vm, vlib_node_runtime_t *node,
         ASSERT (0);
 }
 
-static_always_inline void
-hqos_enqueue_to_tx_node(vlib_main_t * vm, vlib_node_runtime_t * node, 
-                        vlib_buffer_t **buffers, u32 pkt_count)
+static __clib_noinline void
+hqos_postprocess_add_trace (vlib_main_t *vm, vlib_node_runtime_t *node,
+                            vlib_buffer_t *buffer,
+                            const vnet_hw_interface_t *hi, u32 sw_if_index)
+{
+    hqos_postprocess_trace_t *t =
+        vlib_add_trace (vm, node, buffer, sizeof (*t));
+    t->tx_sw_if_index = vnet_buffer (buffer)->sw_if_index[VLIB_TX];
+    t->actual_tx_sw_if_index = sw_if_index;
+    t->use_tc = !!(hi->flags & VNET_HW_INTERFACE_FLAG_USE_TC);
+    t->tc = vnet_buffer2 (buffer)->tc_index;
+}
+
+static_always_inline u32
+hqos_postprocess_tx_single (vlib_main_t *vm, vlib_node_runtime_t *node,
+                            vlib_buffer_t **buffers, u32 count, u32 swif,
+                            u16 *tx_next_by_swif)
 {
     vnet_main_t *vnm = vnet_get_main ();
-    hqos_main_t *hm = &hqos_main;
+    vnet_hw_interface_t *hi = vnet_get_sup_hw_interface (vnm, swif);
+    vnet_hw_if_output_node_runtime_t *r = 0;
+    u32 buffer_indices[VLIB_FRAME_SIZE];
+    u32 i;
+    u16 next_index = vec_elt (tx_next_by_swif, swif);
+
+    if (hi->output_node_thread_runtimes)
+        r = vec_elt_at_index (hi->output_node_thread_runtimes,
+                              vm->thread_index);
+
+    vlib_get_buffer_indices (vm, buffers, buffer_indices, count);
+    for (i = 0; i < count; i++)
+        if (PREDICT_FALSE (buffers[i]->flags & VLIB_BUFFER_IS_TRACED))
+            hqos_postprocess_add_trace (vm, node, buffers[i], hi, swif);
+
+    if (r && r->n_queues == 0)
+        return vlib_error_drop_buffers (
+            vm, node, buffer_indices, 1, count,
+            VNET_INTERFACE_OUTPUT_NEXT_DROP, node->node_index,
+            HQOS_ERROR_NO_TX_QUEUE);
+
+    hqos_enqueue_to_tx (vm, node, hi, next_index, r, buffer_indices,
+                        NULL, count);
+    return count;
+}
+
+static_always_inline u32
+hqos_enqueue_to_tx_generic (vlib_main_t *vm, vlib_node_runtime_t *node,
+                            vlib_buffer_t **buffers, u32 pkt_count,
+                            u16 *tx_next_by_swif)
+{
+    vnet_main_t *vnm = vnet_get_main ();
 
     vnet_hw_interface_t *hi;
 
@@ -300,14 +345,11 @@ hqos_enqueue_to_tx_node(vlib_main_t * vm, vlib_node_runtime_t * node,
 
     u16 next_index;
 
-    u16 *tx_node_next_index = hm->sw_if_tx_node_next_index;
-
     vlib_get_buffer_indices(vm, buffers, buffer_indexs, pkt_count);
 
     while (n_left >= 8)
     {
         vnet_hw_interface_t *hi0, *hi1, *hi2, *hi3;
-        hqos_postprocess_trace_t *t0, *t1, *t2, *t3;
 
         vlib_prefetch_buffer_header (buffers[4], LOAD);
         vlib_prefetch_buffer_header (buffers[5], LOAD);
@@ -334,37 +376,13 @@ hqos_enqueue_to_tx_node(vlib_main_t * vm, vlib_node_runtime_t * node,
                     &vnet_buffer2(buffers[3])->tc_index : vlib_buffer_get_current (buffers[3]);
 
         if (PREDICT_FALSE (buffers[0]->flags & VLIB_BUFFER_IS_TRACED))
-        {
-            t0 = vlib_add_trace (vm, node, buffers[0], sizeof (hqos_postprocess_trace_t));
-            t0->tx_sw_if_index = vnet_buffer (buffers[0])->sw_if_index[VLIB_TX];
-            t0->actual_tx_sw_if_index = sw_if_index[0];
-            t0->use_tc = hi0->flags & VNET_HW_INTERFACE_FLAG_USE_TC;
-            t0->tc = vnet_buffer2(buffers[0])->tc_index;
-        }
+            hqos_postprocess_add_trace (vm, node, buffers[0], hi0, sw_if_index[0]);
         if (PREDICT_FALSE (buffers[1]->flags & VLIB_BUFFER_IS_TRACED))
-        {
-            t1 = vlib_add_trace (vm, node, buffers[1], sizeof (hqos_postprocess_trace_t));
-            t1->tx_sw_if_index = vnet_buffer (buffers[1])->sw_if_index[VLIB_TX];
-            t1->actual_tx_sw_if_index = sw_if_index[1];
-            t1->use_tc = hi1->flags & VNET_HW_INTERFACE_FLAG_USE_TC;
-            t1->tc = vnet_buffer2(buffers[1])->tc_index;
-        }
+            hqos_postprocess_add_trace (vm, node, buffers[1], hi1, sw_if_index[1]);
         if (PREDICT_FALSE (buffers[2]->flags & VLIB_BUFFER_IS_TRACED))
-        {
-            t2 = vlib_add_trace (vm, node, buffers[2], sizeof (hqos_postprocess_trace_t));
-            t2->tx_sw_if_index = vnet_buffer (buffers[2])->sw_if_index[VLIB_TX];
-            t2->actual_tx_sw_if_index = sw_if_index[2];
-            t2->use_tc = hi2->flags & VNET_HW_INTERFACE_FLAG_USE_TC;
-            t2->tc = vnet_buffer2(buffers[2])->tc_index;
-        }
+            hqos_postprocess_add_trace (vm, node, buffers[2], hi2, sw_if_index[2]);
         if (PREDICT_FALSE (buffers[3]->flags & VLIB_BUFFER_IS_TRACED))
-        {
-            t3 = vlib_add_trace (vm, node, buffers[3], sizeof (hqos_postprocess_trace_t));
-            t3->tx_sw_if_index = vnet_buffer (buffers[3])->sw_if_index[VLIB_TX];
-            t3->actual_tx_sw_if_index = sw_if_index[3];
-            t3->use_tc = hi3->flags & VNET_HW_INTERFACE_FLAG_USE_TC;
-            t3->tc = vnet_buffer2(buffers[3])->tc_index;
-        }
+            hqos_postprocess_add_trace (vm, node, buffers[3], hi3, sw_if_index[3]);
 
         p += 4;
         buffers += 4;
@@ -375,7 +393,6 @@ hqos_enqueue_to_tx_node(vlib_main_t * vm, vlib_node_runtime_t * node,
     while (n_left >= 4)
     {
         vnet_hw_interface_t *hi0, *hi1;
-        hqos_postprocess_trace_t *t0, *t1;
 
         vlib_prefetch_buffer_header (buffers[2], LOAD);
         vlib_prefetch_buffer_header (buffers[3], LOAD);
@@ -392,21 +409,9 @@ hqos_enqueue_to_tx_node(vlib_main_t * vm, vlib_node_runtime_t * node,
                     &vnet_buffer2(buffers[1])->tc_index : vlib_buffer_get_current (buffers[1]);
 
         if (PREDICT_FALSE (buffers[0]->flags & VLIB_BUFFER_IS_TRACED))
-        {
-            t0 = vlib_add_trace (vm, node, buffers[0], sizeof (hqos_postprocess_trace_t));
-            t0->tx_sw_if_index = vnet_buffer (buffers[0])->sw_if_index[VLIB_TX];
-            t0->actual_tx_sw_if_index = sw_if_index[0];
-            t0->use_tc = hi0->flags & VNET_HW_INTERFACE_FLAG_USE_TC;
-            t0->tc = vnet_buffer2(buffers[0])->tc_index;
-        }
+            hqos_postprocess_add_trace (vm, node, buffers[0], hi0, sw_if_index[0]);
         if (PREDICT_FALSE (buffers[1]->flags & VLIB_BUFFER_IS_TRACED))
-        {
-            t1 = vlib_add_trace (vm, node, buffers[1], sizeof (hqos_postprocess_trace_t));
-            t1->tx_sw_if_index = vnet_buffer (buffers[1])->sw_if_index[VLIB_TX];
-            t1->actual_tx_sw_if_index = sw_if_index[1];
-            t1->use_tc = hi1->flags & VNET_HW_INTERFACE_FLAG_USE_TC;
-            t1->tc = vnet_buffer2(buffers[1])->tc_index;
-        }
+            hqos_postprocess_add_trace (vm, node, buffers[1], hi1, sw_if_index[1]);
 
         p += 2;
         buffers += 2;
@@ -417,7 +422,6 @@ hqos_enqueue_to_tx_node(vlib_main_t * vm, vlib_node_runtime_t * node,
     while (n_left)
     {
         vnet_hw_interface_t *hi0;
-        hqos_postprocess_trace_t *t0;
 
         sw_if_index[0] = vnet_buffer2(buffers[0])->actual_tx_sw_if_index;
 
@@ -427,13 +431,7 @@ hqos_enqueue_to_tx_node(vlib_main_t * vm, vlib_node_runtime_t * node,
                     &vnet_buffer2(buffers[0])->tc_index : vlib_buffer_get_current (buffers[0]);
 
         if (PREDICT_FALSE (buffers[0]->flags & VLIB_BUFFER_IS_TRACED))
-        {
-            t0 = vlib_add_trace (vm, node, buffers[0], sizeof (hqos_postprocess_trace_t));
-            t0->tx_sw_if_index = vnet_buffer (buffers[0])->sw_if_index[VLIB_TX];
-            t0->actual_tx_sw_if_index = sw_if_index[0];
-            t0->use_tc = hi0->flags & VNET_HW_INTERFACE_FLAG_USE_TC;
-            t0->tc = vnet_buffer2(buffers[0])->tc_index;
-        }
+            hqos_postprocess_add_trace (vm, node, buffers[0], hi0, sw_if_index[0]);
 
         p++;
         buffers++;
@@ -446,7 +444,7 @@ hqos_enqueue_to_tx_node(vlib_main_t * vm, vlib_node_runtime_t * node,
     off = 0;
 
 more:
-    next_index = vec_elt (tx_node_next_index, swif);
+    next_index = vec_elt (tx_next_by_swif, swif);
     hi = vnet_get_sup_hw_interface (vnm, swif);
     vnet_hw_if_output_node_runtime_t *r = 0;
     void *ptr_tmp[VLIB_FRAME_SIZE], **p_tmp = ptr_tmp;
@@ -466,7 +464,7 @@ more:
         {
             vlib_error_drop_buffers (vm, node, tmp, /* buffer stride */ 1, n_comp, 
                                     VNET_INTERFACE_OUTPUT_NEXT_DROP, node->node_index, 
-                                    VNET_INTERFACE_OUTPUT_ERROR_NO_TX_QUEUE);
+                                    HQOS_ERROR_NO_TX_QUEUE);
             goto drop;
         }
         else if (r->n_queues > 1)
@@ -492,7 +490,44 @@ drop:
         swif = sw_if_indices[(off << 6) + count_trailing_zeros (~used_elts[off])];
         goto more;
     }
-    return;
+    return pkt_count;
+}
+
+void
+hqos_postprocess_tx_burst (vlib_main_t *vm, vlib_node_runtime_t *node,
+                           vlib_buffer_t **buffers, u32 count,
+                           u16 *tx_next_by_swif)
+{
+    vnet_main_t *vnm;
+    vnet_hw_interface_t *hi;
+    vnet_hw_if_output_node_runtime_t *r = 0;
+    u32 swif;
+    u32 i;
+
+    if (PREDICT_FALSE (count == 0))
+        return;
+
+    vnm = vnet_get_main ();
+    swif = vnet_buffer2 (buffers[0])->actual_tx_sw_if_index;
+    hi = vnet_get_sup_hw_interface (vnm, swif);
+    if (hi->output_node_thread_runtimes)
+        r = vec_elt_at_index (hi->output_node_thread_runtimes,
+                              vm->thread_index);
+
+    if (r == NULL || r->n_queues <= 1)
+    {
+        for (i = 1; i < count; i++)
+            if (vnet_buffer2 (buffers[i])->actual_tx_sw_if_index != swif)
+                break;
+        if (i == count)
+        {
+            hqos_postprocess_tx_single (vm, node, buffers, count, swif,
+                                        tx_next_by_swif);
+            return;
+        }
+    }
+
+    hqos_enqueue_to_tx_generic (vm, node, buffers, count, tx_next_by_swif);
 }
 
 static uword
@@ -502,7 +537,7 @@ hqos_postprocess_input (vlib_main_t * vm,
 {
     u32 thread_index = vm->thread_index;
     hqos_main_t *hm = &hqos_main;
-    uword hqos_port_id;
+    u32 *port_id;
 
     u32 pkt_count = 0;
     u32 pkt_total = 0;
@@ -511,26 +546,15 @@ hqos_postprocess_input (vlib_main_t * vm,
     if (clib_bitmap_is_zero(hm->hqos_enabled_by_sw_if))
         return 0;
 
-    //foreach all hqos_port
-    hqos_port_id = clib_bitmap_first_set(hm->hqos_port_bitmap);
-    while(hqos_port_id != ~0)
+    vec_foreach (port_id, hm->hqos_postprocess_worker_ports[thread_index])
     {
-        //Check if the current hqos_port_id is attached to the current thread
-        if (hm->hqos_port_sched_mapping_worker[hqos_port_id] == (~0) || 
-            hm->hqos_port_sched_mapping_worker[hqos_port_id] != thread_index)
-        {
-            hqos_port_id = clib_bitmap_next_set(hm->hqos_port_bitmap, hqos_port_id + 1);
-            continue;
-        }
-
-        pkt_count = hqos_postprocess_hqos_port(vm, hm, hqos_port_id, buffers);
+        pkt_count = hqos_postprocess_hqos_port (vm, hm, *port_id, buffers);
 
         if (pkt_count)
-            hqos_enqueue_to_tx_node (vm, node, buffers, pkt_count);
+            hqos_postprocess_tx_burst (vm, node, buffers, pkt_count,
+                                       hm->sw_if_tx_node_next_index);
 
         pkt_total += pkt_count;
-
-        hqos_port_id = clib_bitmap_next_set(hm->hqos_port_bitmap, hqos_port_id + 1);
     }
 
     return pkt_total;
@@ -542,6 +566,8 @@ VLIB_REGISTER_NODE (hqos_postprocess_node) = {
   .type = VLIB_NODE_TYPE_INPUT,
   .state = VLIB_NODE_STATE_DISABLED,
 
+  .n_errors = HQOS_N_ERROR,
+  .error_counters = hqos_error_counters,
   .flags = VLIB_NODE_FLAG_TRACE_SUPPORTED,
   .format_trace = format_hqos_postprocess_trace,
 

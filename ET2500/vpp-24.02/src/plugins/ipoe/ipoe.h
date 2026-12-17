@@ -131,6 +131,9 @@ typedef struct
   u8 has_user_mac;
   u8 admin_state;
   ipoe_qinq_session_t qinq;
+  u32 ingress_policer_index;
+  u32 egress_policer_index;
+  u32 hqos_user_id;
 } ipoe_session_add_batch_entry_t;
 
 typedef struct

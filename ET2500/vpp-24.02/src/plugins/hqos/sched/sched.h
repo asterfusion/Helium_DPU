@@ -286,6 +286,9 @@ typedef struct _hqos_sched_port_params {
 
     /** Default tc queue size. */
     u32 n_queue_size;
+
+    /** Maximum packets per scheduler burst. */
+    u32 n_burst_size;
 } hqos_sched_port_params;
 
 
@@ -547,6 +550,7 @@ typedef struct _hqos_sched_port {
     u32 n_pipes_per_subport;
     u32 n_pipes_per_subport_log2;
     u32 n_queue_size;
+    u32 n_burst_size;
     u16 pipe_queue[HQOS_SCHED_TRAFFIC_CLASSES_PER_PIPE];
     u8 pipe_tc[HQOS_SCHED_QUEUES_PER_PIPE];
     u8 tc_queue[HQOS_SCHED_QUEUES_PER_PIPE];
@@ -566,6 +570,7 @@ typedef struct _hqos_sched_port {
     /* Grinders */
     vlib_buffer_t **pkts_out;
     u32 n_pkts_out;
+    u64 n_pkts_queued;
     u32 subport_id;
     u32 n_active_subports;
 
@@ -776,6 +781,14 @@ int
 hqos_sched_port_enqueue(hqos_sched_port *port, vlib_buffer_t **pkts, u32 n_pkts);
 
 /**
+ * Hierarchical scheduler port enqueue with an explicit CPU timestamp.
+ * Advances scheduler and congestion-management time before enqueue.
+ */
+int
+hqos_sched_port_enqueue_at(hqos_sched_port *port, vlib_buffer_t **pkts,
+                           u32 n_pkts, u64 cycles);
+
+/**
  * Hierarchical scheduler port dequeue. Reads up to n_pkts from the
  * port scheduler and stores them in the pkts array and returns the
  * number of packets actually read.  The pkts array needs to be
@@ -789,9 +802,15 @@ hqos_sched_port_enqueue(hqos_sched_port *port, vlib_buffer_t **pkts, u32 n_pkts)
  *   scheduler should be stored
  * @param n_pkts
  *   Number of packets to dequeue from the port scheduler
+ * @param cycles
+ *   CPU timestamp used to advance scheduler credits
  * @return
  *   Number of packets successfully dequeued and placed in the pkts array
  */
+int
+hqos_sched_port_dequeue_at(hqos_sched_port *port, vlib_buffer_t **pkts,
+                           u32 n_pkts, u64 cycles);
+
 int
 hqos_sched_port_dequeue(hqos_sched_port *port, vlib_buffer_t **pkts, u32 n_pkts);
 

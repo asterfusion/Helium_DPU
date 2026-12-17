@@ -133,6 +133,66 @@ vl_api_ipoe_session_set_hqos_user_t_handler (
 }
 
 static void
+vl_api_ipoe_session_qos_batch_t_handler (
+  vl_api_ipoe_session_qos_batch_t *mp)
+{
+  ipoe_main_t *im = &ipoe_main;
+  vl_api_ipoe_session_qos_batch_reply_t *rmp;
+  u32 count = ntohl (mp->count);
+  i32 *item_errors = NULL;
+  int rv = 0;
+
+  if (count > 0)
+    vec_validate_init_empty (item_errors, count - 1, 0);
+
+  for (u32 i = 0; i < count; i++)
+    {
+      vl_api_ipoe_session_qos_entry_t *e = &mp->entries[i];
+      u64 index = clib_net_to_host_u64 (e->index);
+      u32 binding_index = ntohl (e->binding_index);
+      uword *p = hash_get (im->session_by_index, (uword) index);
+      ipoe_session_t *session;
+
+      if (!p || pool_is_free_index (im->sessions, p[0]))
+	{
+	  item_errors[i] = IPOE_ERROR_NO_SUCH_ENTRY;
+	}
+      else
+	{
+	  session = pool_elt_at_index (im->sessions, p[0]);
+	  if (e->direction == 0)
+	    item_errors[i] = ipoe_session_set_policer (
+	      index, e->apply ? binding_index : ~0u,
+	      session->downstream_policer_index);
+	  else if (e->direction == 1)
+	    item_errors[i] = ipoe_session_set_policer (
+	      index, session->upstream_policer_index,
+	      e->apply ? binding_index : ~0u);
+	  else if (e->direction == 2)
+	    item_errors[i] = ipoe_session_set_hqos_user (
+	      index, binding_index, e->apply);
+	  else
+	    item_errors[i] = IPOE_ERROR_INVALID_VALUE;
+	}
+
+      if (item_errors[i] != 0 && rv == 0)
+	rv = item_errors[i];
+    }
+
+  /* *INDENT-OFF* */
+  REPLY_MACRO3 (VL_API_IPOE_SESSION_QOS_BATCH_REPLY,
+                count * sizeof (vl_api_ipoe_session_qos_result_t),
+  ({
+    rmp->count = htonl (count);
+    for (u32 i = 0; i < count; i++)
+      rmp->results[i].retval = htonl (item_errors[i]);
+  }));
+  /* *INDENT-ON* */
+
+  vec_free (item_errors);
+}
+
+static void
 ipoe_api_decode_qinq_route (u32 route_id, u32 table_id,
 			    const vl_api_ip4_address_t user_ip4,
 			    u32 sw_if_index, ipoe_qinq_route_t *route)
@@ -243,6 +303,75 @@ vl_api_ipoe_session_add_batch_t_handler (
   int rv = IPOE_OK;
 
   clib_memset (entries, 0, sizeof (entries));
+  if (!count || count > IPOE_SESSION_ADD_BATCH_MAX)
+    {
+      count = 0;
+      rv = IPOE_ERROR_INVALID_VALUE;
+    }
+  for (i = 0; i < count; i++)
+    {
+      ip4_address_decode (mp->entries[i].user_ip4, &entries[i].user_ip4);
+      mac_address_decode (mp->entries[i].user_mac, &entries[i].user_mac);
+      entries[i].external_index = clib_net_to_host_u64 (mp->entries[i].index);
+      entries[i].generation = clib_net_to_host_u64 (mp->entries[i].generation);
+      entries[i].lease_expiry = clib_net_to_host_u64 (mp->entries[i].lease_expiry);
+      entries[i].lease_timeout = ntohl (mp->entries[i].lease_timeout_sec);
+      entries[i].access_mode = mp->entries[i].access_mode;
+      entries[i].sw_if_index = ntohl (mp->entries[i].sw_if_index);
+      entries[i].has_user_mac = mp->entries[i].has_user_mac;
+      entries[i].admin_state = mp->entries[i].admin_state;
+      entries[i].ingress_policer_index = ~0u;
+      entries[i].egress_policer_index = ~0u;
+      entries[i].hqos_user_id = ~0u;
+      entries[i].qinq.enabled = mp->entries[i].has_qinq;
+      if (entries[i].qinq.enabled)
+        {
+          mac_address_decode (mp->entries[i].local_mac, &entries[i].qinq.local_mac);
+          entries[i].qinq.parent_sw_if_index = ntohl (mp->entries[i].parent_sw_if_index);
+          entries[i].qinq.outer_tpid = ntohs (mp->entries[i].outer_tpid);
+          entries[i].qinq.outer_vlan = ntohs (mp->entries[i].outer_vlan);
+          entries[i].qinq.inner_tpid = ntohs (mp->entries[i].inner_tpid);
+          entries[i].qinq.inner_vlan = ntohs (mp->entries[i].inner_vlan);
+        }
+      if (entries[i].access_mode != IPOE_ACCESS_MODE_L2 &&
+          entries[i].access_mode != IPOE_ACCESS_MODE_L3)
+        entries[i].lease_timeout = 0;
+    }
+  if (rv == IPOE_OK)
+    rv = ipoe_session_add_batch (entries, count, results);
+
+  reg = vl_api_client_index_to_registration (mp->client_index);
+  if (!reg)
+    return;
+  rmp = vl_msg_api_alloc (sizeof (*rmp) + count * sizeof (rmp->results[0]));
+  clib_memset (rmp, 0, sizeof (*rmp) + count * sizeof (rmp->results[0]));
+  rmp->_vl_msg_id = ntohs (REPLY_MSG_ID_BASE + VL_API_IPOE_SESSION_ADD_BATCH_REPLY);
+  rmp->context = mp->context;
+  rmp->retval = htonl (rv);
+  rmp->count = htonl (count);
+  for (i = 0; i < count; i++)
+    {
+      rmp->results[i].index = clib_host_to_net_u64 (results[i].external_index);
+      rmp->results[i].generation = clib_host_to_net_u64 (results[i].generation);
+      rmp->results[i].retval = htonl (results[i].retval);
+      rmp->results[i].counter_index = htonl (results[i].counter_index);
+    }
+  vl_api_send_msg (reg, (u8 *) rmp);
+}
+
+static void
+vl_api_ipoe_session_add_batch_v2_t_handler (
+  vl_api_ipoe_session_add_batch_v2_t *mp)
+{
+  vl_api_ipoe_session_add_batch_v2_reply_t *rmp;
+  ipoe_session_add_batch_entry_t entries[IPOE_SESSION_ADD_BATCH_MAX];
+  ipoe_session_add_batch_result_t results[IPOE_SESSION_ADD_BATCH_MAX];
+  vl_api_registration_t *reg;
+  u32 count = ntohl (mp->count);
+  u32 i;
+  int rv = IPOE_OK;
+
+  clib_memset (entries, 0, sizeof (entries));
 
   if (!count || count > IPOE_SESSION_ADD_BATCH_MAX)
     {
@@ -262,6 +391,11 @@ vl_api_ipoe_session_add_batch_t_handler (
       entries[i].sw_if_index = ntohl (mp->entries[i].sw_if_index);
       entries[i].has_user_mac = mp->entries[i].has_user_mac;
       entries[i].admin_state = mp->entries[i].admin_state;
+      entries[i].ingress_policer_index =
+        ntohl (mp->entries[i].ingress_policer_index);
+      entries[i].egress_policer_index =
+        ntohl (mp->entries[i].egress_policer_index);
+      entries[i].hqos_user_id = ntohl (mp->entries[i].hqos_user_id);
       entries[i].qinq.enabled = mp->entries[i].has_qinq;
       if (entries[i].qinq.enabled)
         {
@@ -288,7 +422,7 @@ vl_api_ipoe_session_add_batch_t_handler (
 			  count * sizeof (rmp->results[0]));
   clib_memset (rmp, 0, sizeof (*rmp) + count * sizeof (rmp->results[0]));
   rmp->_vl_msg_id = ntohs (REPLY_MSG_ID_BASE +
-				   VL_API_IPOE_SESSION_ADD_BATCH_REPLY);
+				   VL_API_IPOE_SESSION_ADD_BATCH_V2_REPLY);
   rmp->context = mp->context;
   rmp->retval = htonl (rv);
   rmp->count = htonl (count);

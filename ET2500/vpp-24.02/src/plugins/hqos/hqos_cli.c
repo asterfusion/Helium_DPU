@@ -316,7 +316,7 @@ hqos_user_group_del_command_fn (vlib_main_t *vm, unformat_input_t *input, vlib_c
             if (clib_memcmp(user_group->tag, tag, vec_len(tag) < 32 ? vec_len(tag) : 32) == 0)
             {
                 user_group_id = user_group->user_group_id;
-                rv = hqos_user_del(user_group_id);
+                rv = hqos_user_group_del(user_group_id);
                 break;
             }
         }
@@ -626,6 +626,7 @@ hqos_port_add_command_fn (vlib_main_t *vm, unformat_input_t *input, vlib_cli_com
     u32 n_default_subport_pipes_enabled = 0;
     u32 n_default_subport_max_pipe_profiles = 0;
     u32 n_queue_size = HQOS_DEFAULT_SUBPORT_TC_QSIZE;
+    u32 n_sched_burst_size = 64;
     u32 mtu = 9100;
     u32 frame_overhead = 24;
 
@@ -641,6 +642,7 @@ hqos_port_add_command_fn (vlib_main_t *vm, unformat_input_t *input, vlib_cli_com
         else if (unformat (line_input, "default-subport-pipes %u", &n_default_subport_pipes_enabled));
         else if (unformat (line_input, "default-subport-max-pipe-profiles %u", &n_default_subport_max_pipe_profiles));
         else if (unformat (line_input, "queue-size %u", &n_queue_size));
+        else if (unformat (line_input, "sched-burst %u", &n_sched_burst_size));
         else if (unformat (line_input, "mtu %u", &mtu));
         else if (unformat (line_input, "overhead %u", &frame_overhead));
         else
@@ -665,7 +667,8 @@ hqos_port_add_command_fn (vlib_main_t *vm, unformat_input_t *input, vlib_cli_com
                        n_queue_size,
                        mtu,
                        frame_overhead,
-            &hqos_port_id);
+                       n_sched_burst_size,
+                       &hqos_port_id);
     if(rv)
     {
         error = clib_error_return (0, "hqos port add failed (rv = %d).", rv);
@@ -684,7 +687,7 @@ VLIB_CLI_COMMAND (hqos_port_add_command, static) = {
     .short_help = "hqos port add rate <bytes> "
                   "[subport <num>] [max-subport-profile <num>] [pipe-pre-subport <num>] "
                   "[default-subport-pipes <num>] [default-subport-max-pipe-profiles <num>] "
-                  "[mtu <value>] [overhead <value>] [queue-size <size>]",
+                  "[mtu <value>] [overhead <value>] [queue-size <size>] [sched-burst <size>]",
     .function = hqos_port_add_command_fn,
 };
 
@@ -1636,15 +1639,18 @@ show_hqos_interface_hqos_mapping_command_fn (vlib_main_t * vm, unformat_input_t 
         vlib_cli_output (vm, "Not bind Hqos Port");
 
     vlib_cli_output (vm, "------ Group bind Subport Info ------");
-    hash_foreach_pair (p, hqos_mapping->user_group_id_to_hqos_subport_id,
-   ({
-        user_group_id = p->key;
-        subport_id = p->value[0];
+    for (user_group_id = 0; user_group_id < HQOS_MAX_USER_GROUP; user_group_id++)
+    {
+        hqos_subport_map_t *map = hqos_mapping->user_group_id_to_hqos_subport_id;
+        if (map && (map->configured[user_group_id / 64] &
+                    (1ULL << (user_group_id % 64))))
+        {
+            subport_id = map->values[user_group_id];
+            user_group = pool_elt_at_index(hm->user_group_pool, user_group_id);
 
-        user_group = pool_elt_at_index(hm->user_group_pool, user_group_id);
-
-        vlib_cli_output (vm, "User Group %u[%s] ---> Subport Id %u ", user_group_id, user_group->tag, subport_id);
-    }));
+            vlib_cli_output (vm, "User Group %u[%s] ---> Subport Id %u ", user_group_id, user_group->tag, subport_id);
+        }
+    }
     vlib_cli_output (vm, "Other User Group ---> Subport 0[default_Subport] ");
 
     vlib_cli_output (vm, "------ User bind Pipe Info ------");
@@ -1744,7 +1750,7 @@ hqos_user_qosmap_show (vlib_main_t * vm,
 
     hqos_user_t *user = NULL;
 
-    u32 key, value;
+    u32 key;
 
     if (!unformat_user (input, unformat_line_input, line_input))
         return clib_error_return (0, HQOS_EXPECTED_ARGUMENT);
@@ -1770,40 +1776,46 @@ hqos_user_qosmap_show (vlib_main_t * vm,
         user = pool_elt_at_index(hm->user_pool, user_id);
 
         vlib_cli_output(vm, "Id: %u(%s) dscp_to_tc:", user_id, user->tag);
-        hash_foreach(key, value, user->dscp_to_tc, (
-        {
-            vlib_cli_output(vm, "\t dscp %u : tc %u", key, value);
-        }));
+        for (key = 0; key < 64; key++)
+            if (user->dscp_to_tc &&
+                (user->dscp_to_tc->configured & (1ULL << key)))
+                vlib_cli_output(vm, "\t dscp %u : tc %u", key,
+                                user->dscp_to_tc->values[key]);
 
         vlib_cli_output(vm, "Id: %u(%s) dscp_to_color:", user_id, user->tag);
-        hash_foreach(key, value, user->dscp_to_color, (
-        {
-            vlib_cli_output(vm, "\t dscp %u : color %u", key, value);
-        }));
+        for (key = 0; key < 64; key++)
+            if (user->dscp_to_color &&
+                (user->dscp_to_color->configured & (1ULL << key)))
+                vlib_cli_output(vm, "\t dscp %u : color %u", key,
+                                user->dscp_to_color->values[key]);
 
         vlib_cli_output(vm, "Id: %u(%s) dot1p_to_tc:", user_id, user->tag);
-        hash_foreach(key, value, user->dot1p_to_tc, (
-        {
-            vlib_cli_output(vm, "\t dot1p %u : tc %u", key, value);
-        }));
+        for (key = 0; key < 8; key++)
+            if (user->dot1p_to_tc &&
+                (user->dot1p_to_tc->configured & (1U << key)))
+                vlib_cli_output(vm, "\t dot1p %u : tc %u", key,
+                                user->dot1p_to_tc->values[key]);
 
         vlib_cli_output(vm, "Id: %u(%s) dot1p_to_color:", user_id, user->tag);
-        hash_foreach(key, value, user->dot1p_to_color, (
-        {
-            vlib_cli_output(vm, "\t dot1p %u : color %u", key, value);
-        }));
+        for (key = 0; key < 8; key++)
+            if (user->dot1p_to_color &&
+                (user->dot1p_to_color->configured & (1U << key)))
+                vlib_cli_output(vm, "\t dot1p %u : color %u", key,
+                                user->dot1p_to_color->values[key]);
 
         vlib_cli_output(vm, "Id: %u(%s) mpls_exp_to_tc:", user_id, user->tag);
-        hash_foreach(key, value, user->mpls_exp_to_tc, (
-        {
-            vlib_cli_output(vm, "\t mpls-exp %u : tc %u", key, value);
-        }));
+        for (key = 0; key < 8; key++)
+            if (user->mpls_exp_to_tc &&
+                (user->mpls_exp_to_tc->configured & (1U << key)))
+                vlib_cli_output(vm, "\t mpls-exp %u : tc %u", key,
+                                user->mpls_exp_to_tc->values[key]);
 
         vlib_cli_output(vm, "Id: %u(%s) mpls_exp_to_color:", user_id, user->tag);
-        hash_foreach(key, value, user->mpls_exp_to_color, (
-        {
-            vlib_cli_output(vm, "\t mpls-exp %u : color %u", key, value);
-        }));
+        for (key = 0; key < 8; key++)
+            if (user->mpls_exp_to_color &&
+                (user->mpls_exp_to_color->configured & (1U << key)))
+                vlib_cli_output(vm, "\t mpls-exp %u : color %u", key,
+                                user->mpls_exp_to_color->values[key]);
     }
     else
     {
@@ -1835,7 +1847,7 @@ hqos_user_group_qosmap_show_fn (vlib_main_t * vm,
 
     hqos_user_group_t *user_group = NULL;
 
-    u32 key, value;
+    u32 key;
 
     if (!unformat_user (input, unformat_line_input, line_input))
         return clib_error_return (0, HQOS_EXPECTED_ARGUMENT);
@@ -1861,40 +1873,46 @@ hqos_user_group_qosmap_show_fn (vlib_main_t * vm,
         user_group = pool_elt_at_index(hm->user_group_pool, user_group_id);
 
         vlib_cli_output(vm, "Id: %u(%s) dscp_to_tc:", user_group_id, user_group->tag);
-        hash_foreach(key, value, user_group->dscp_to_tc, (
-        {
-            vlib_cli_output(vm, "\t dscp %u : tc %u", key, value);
-        }));
+        for (key = 0; key < 64; key++)
+            if (user_group->dscp_to_tc &&
+                (user_group->dscp_to_tc->configured & (1ULL << key)))
+                vlib_cli_output(vm, "\t dscp %u : tc %u", key,
+                                user_group->dscp_to_tc->values[key]);
 
         vlib_cli_output(vm, "Id: %u(%s) dscp_to_color:", user_group_id, user_group->tag);
-        hash_foreach(key, value, user_group->dscp_to_color, (
-        {
-            vlib_cli_output(vm, "\t dscp %u : color %u", key, value);
-        }));
+        for (key = 0; key < 64; key++)
+            if (user_group->dscp_to_color &&
+                (user_group->dscp_to_color->configured & (1ULL << key)))
+                vlib_cli_output(vm, "\t dscp %u : color %u", key,
+                                user_group->dscp_to_color->values[key]);
 
         vlib_cli_output(vm, "Id: %u(%s) dot1p_to_tc:", user_group_id, user_group->tag);
-        hash_foreach(key, value, user_group->dot1p_to_tc, (
-        {
-            vlib_cli_output(vm, "\t dot1p %u : tc %u", key, value);
-        }));
+        for (key = 0; key < 8; key++)
+            if (user_group->dot1p_to_tc &&
+                (user_group->dot1p_to_tc->configured & (1U << key)))
+                vlib_cli_output(vm, "\t dot1p %u : tc %u", key,
+                                user_group->dot1p_to_tc->values[key]);
 
         vlib_cli_output(vm, "Id: %u(%s) dot1p_to_color:", user_group_id, user_group->tag);
-        hash_foreach(key, value, user_group->dot1p_to_color, (
-        {
-            vlib_cli_output(vm, "\t dot1p %u : color %u", key, value);
-        }));
+        for (key = 0; key < 8; key++)
+            if (user_group->dot1p_to_color &&
+                (user_group->dot1p_to_color->configured & (1U << key)))
+                vlib_cli_output(vm, "\t dot1p %u : color %u", key,
+                                user_group->dot1p_to_color->values[key]);
 
         vlib_cli_output(vm, "Id: %u(%s) mpls_exp_to_tc:", user_group_id, user_group->tag);
-        hash_foreach(key, value, user_group->mpls_exp_to_tc, (
-        {
-            vlib_cli_output(vm, "\t mpls-exp %u : tc %u", key, value);
-        }));
+        for (key = 0; key < 8; key++)
+            if (user_group->mpls_exp_to_tc &&
+                (user_group->mpls_exp_to_tc->configured & (1U << key)))
+                vlib_cli_output(vm, "\t mpls-exp %u : tc %u", key,
+                                user_group->mpls_exp_to_tc->values[key]);
 
         vlib_cli_output(vm, "Id: %u(%s) mpls_exp_to_color:", user_group_id, user_group->tag);
-        hash_foreach(key, value, user_group->mpls_exp_to_color, (
-        {
-            vlib_cli_output(vm, "\t mpls-exp %u : color %u", key, value);
-        }));
+        for (key = 0; key < 8; key++)
+            if (user_group->mpls_exp_to_color &&
+                (user_group->mpls_exp_to_color->configured & (1U << key)))
+                vlib_cli_output(vm, "\t mpls-exp %u : color %u", key,
+                                user_group->mpls_exp_to_color->values[key]);
     }
     else
     {

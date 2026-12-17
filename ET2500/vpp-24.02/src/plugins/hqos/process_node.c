@@ -21,86 +21,57 @@
 #include <vlib/threads.h>
 #include <vnet/vnet.h>
 #include <vppinfra/error.h>
+#include <vppinfra/atomics.h>
 #include <vnet/feature/feature.h>
 
 #include <hqos/hqos.h>
 
-#ifndef CLIB_MARCH_VARIANT
+STATIC_ASSERT (VLIB_FRAME_SIZE == 256,
+               "HQoS scheduler burst limit matches its regression tests");
 
-static_always_inline void
-hqos_sched_thread_hqos_port(hqos_main_t *hm, u32 hqos_port_id, u32 thread_index)
+static_always_inline u32
+hqos_sched_run_port (hqos_main_t *hm, u32 hqos_port_id, u32 thread_index,
+                     u64 cycles, int use_out_fifo)
 {
-    u32 to_hqos_num = 0;
-    u32 to_hqos_success = 0;
-    u32 to_output_num = 0;
-    u32 to_output_success = 0;
+    hqos_port_fifo_t *fifo = &hm->hqos_port_fifo_vec[hqos_port_id];
+    hqos_sched_port *port = hm->hqos_port_ptr_vec[hqos_port_id];
+    u32 n_in, n_in_ok = 0, n_out, n_out_ok;
 
-
-    hqos_port_fifo_t *hqos_port_fifo = &hm->hqos_port_fifo_vec[hqos_port_id];
-    hqos_sched_port  *hqos_port = hm->hqos_port_ptr_vec[hqos_port_id];
-
-    vlib_buffer_t *enqueue_pkts[hqos_port->n_queue_size];
-    vlib_buffer_t *dequeue_pkts[hqos_port->n_queue_size];
-    u32 free_buffer_indices[hqos_port->n_queue_size];
-
-    /*
-     * First get vlib_buffer_t ptr from port_fifo and
-     * enqueue to hqos sched port
-     */
-    to_hqos_num = hqos_fifo_dequeue_sc (hqos_port_fifo->in_fifo,
-                                        hqos_port->n_queue_size,
-                                         (void *)enqueue_pkts);
-
-    if (to_hqos_num > 0)
+    n_in = hqos_fifo_dequeue_sc (fifo->in_fifo, port->n_burst_size,
+                                 (void *) fifo->enqueue_pkts);
+    if (n_in)
     {
-        to_hqos_success = hqos_sched_port_enqueue(hqos_port,
-                                                  enqueue_pkts,
-                                                  to_hqos_num);
-
-        if (to_hqos_num != to_hqos_success)
-        {
-#if 0
-            clib_warning("Hqos -> to_hqos_num %u, to_hqos_success %u : Hqos Queue full, pkt drop %u!",
-                         to_hqos_num, to_hqos_success, to_hqos_num - to_hqos_success);
-#endif
-            /*
-             * No need to free the buffer, as hQoS will free it after the enqueue fails
-             * only counter
-             */
-            hm->hqos_port_enqueue_drop[hqos_port_id].counters[thread_index] += (to_hqos_num - to_hqos_success);
-        }
+        n_in_ok = hqos_sched_port_enqueue_at (port, fifo->enqueue_pkts, n_in,
+                                              cycles);
+        hm->hqos_port_enqueue_drop[hqos_port_id].counters[thread_index] +=
+            n_in - n_in_ok;
     }
 
-    /*
-     * Second dequeue fome hoqs shced port and
-     * enqueue to port_fifo out_fifo
-     */
+    if (port->n_pkts_queued == 0)
+        return 0;
 
-    to_output_num = hqos_sched_port_dequeue(hqos_port, dequeue_pkts, hqos_port->n_queue_size);
+    n_out = hqos_sched_port_dequeue_at (port, fifo->dequeue_pkts,
+                                        port->n_burst_size, cycles);
+    if (n_out == 0)
+        return 0;
 
-    if (to_output_num > 0)
+    if (!use_out_fifo)
+        return n_out;
+
+    n_out_ok = hqos_fifo_enqueue_sp (fifo->out_fifo, n_out,
+                                     (void *) fifo->dequeue_pkts);
+    if (n_out_ok != n_out)
     {
-        to_output_success = hqos_fifo_enqueue_sp (hqos_port_fifo->out_fifo,
-                                                  to_output_num,
-                                                  (void *)dequeue_pkts);
-
-        if (to_output_num != to_output_success)
-        {
-#if 0
-            clib_warning("Hqos -> to_output_num %u, to_output_success %u : Hqos Port fifo full, pkt drop %u!",
-                         to_output_num, to_output_success, to_output_num - to_output_success);
-#endif
-            hm->hqos_port_dequeue_drop[hqos_port_id].counters[thread_index] += (to_output_num - to_output_success);
-
-            vlib_get_buffer_indices(hm->vlib_main,
-                                    dequeue_pkts + to_output_success,
-                                    free_buffer_indices,
-                                    (to_output_num - to_output_success));
-
-            vlib_buffer_free(hm->vlib_main, free_buffer_indices, (to_output_num - to_output_success));
-        }
+        u32 n_drop = n_out - n_out_ok;
+        hm->hqos_port_dequeue_drop[hqos_port_id].counters[thread_index] += n_drop;
+        vlib_get_buffer_indices (hm->vlib_main, fifo->dequeue_pkts + n_out_ok,
+                                 fifo->free_buffer_indices, n_drop);
+        vlib_buffer_free (hm->vlib_main, fifo->free_buffer_indices, n_drop);
     }
+    return n_out_ok;
 }
+
+#ifndef CLIB_MARCH_VARIANT
 
 static_always_inline void
 hqos_sched_thread_internal ()
@@ -108,12 +79,31 @@ hqos_sched_thread_internal ()
     u32 thread_index = vlib_get_thread_index ();
     hqos_main_t *hm = &hqos_main;
     uword hqos_port_id;
+    u32 pause_request;
 
     while (1)
     {
+        pause_request =
+            clib_atomic_load_acq_n (&hm->hqos_sched_thread_pause_request);
+        if (PREDICT_FALSE (pause_request != 0))
+        {
+            do
+            {
+                clib_atomic_store_rel_n (
+                    &hm->hqos_sched_thread_pause_ack[thread_index],
+                    pause_request);
+                CLIB_PAUSE ();
+                pause_request = clib_atomic_load_acq_n (
+                    &hm->hqos_sched_thread_pause_request);
+            }
+            while (pause_request != 0);
+        }
+
         //check hqos enabled by sw_if_index
         if (clib_bitmap_is_zero(hm->hqos_enabled_by_sw_if))
             continue;
+
+        u64 cycles = clib_cpu_time_now ();
 
         //foreach all hqos_port
         hqos_port_id = clib_bitmap_first_set(hm->hqos_port_bitmap);
@@ -127,7 +117,8 @@ hqos_sched_thread_internal ()
                 continue;
             }
 
-            hqos_sched_thread_hqos_port(hm, hqos_port_id, thread_index);
+            (void) hqos_sched_run_port (hm, hqos_port_id, thread_index, cycles,
+                                        1);
 
             hqos_port_id = clib_bitmap_next_set(hm->hqos_port_bitmap, hqos_port_id + 1);
         }
@@ -152,84 +143,6 @@ VLIB_REGISTER_THREAD (hqos_sched_reg, static) =
 };
 #endif
 
-static_always_inline u32
-hqos_sched_worker_hqos_port(hqos_main_t *hm, u32 hqos_port_id, u32 thread_index)
-{
-    u32 to_hqos_num = 0;
-    u32 to_hqos_success = 0;
-    u32 to_output_num = 0;
-    u32 to_output_success = 0;
-
-    hqos_port_fifo_t *hqos_port_fifo = &hm->hqos_port_fifo_vec[hqos_port_id];
-    hqos_sched_port  *hqos_port = hm->hqos_port_ptr_vec[hqos_port_id];
-
-    vlib_buffer_t *enqueue_pkts[hqos_port->n_queue_size];
-    vlib_buffer_t *dequeue_pkts[hqos_port->n_queue_size];
-    u32 free_buffer_indices[hqos_port->n_queue_size];
-
-    /*
-     * First get vlib_buffer_t ptr from port_fifo and
-     * enqueue to hqos sched port
-     */
-    to_hqos_num = hqos_fifo_dequeue_sc (hqos_port_fifo->in_fifo,
-                                         hqos_port->n_queue_size,
-                                         (void *)enqueue_pkts);
-
-    if (to_hqos_num > 0)
-    {
-
-        to_hqos_success = hqos_sched_port_enqueue(hqos_port,
-                                                  enqueue_pkts,
-                                                  to_hqos_num);
-
-        if (to_hqos_num != to_hqos_success)
-        {
-#if 0
-            clib_warning("Hqos -> to_hqos_num %u, to_hqos_success %u : Hqos Queue full, pkt drop %u!",
-                         to_hqos_num, to_hqos_success, to_hqos_num - to_hqos_success);
-#endif
-            /*
-             * No need to free the buffer, as hQoS will free it after the enqueue fails
-             * only counter
-             */
-            hm->hqos_port_enqueue_drop[hqos_port_id].counters[thread_index] += (to_hqos_num - to_hqos_success);
-        }
-    }
-
-    /*
-     * Second dequeue fome hoqs shced port and
-     * enqueue to port_fifo out_fifo
-     */
-
-    to_output_num = hqos_sched_port_dequeue(hqos_port, dequeue_pkts, hqos_port->n_queue_size);
-
-    if (to_output_num > 0)
-    {
-
-        to_output_success = hqos_fifo_enqueue_sp (hqos_port_fifo->out_fifo,
-                                                  to_output_num,
-                                                  (void *)dequeue_pkts);
-
-        if (to_output_num != to_output_success)
-        {
-#if 0
-            clib_warning("Hqos -> to_output_num %u, to_output_success %u : Hqos Port fifo full, pkt drop %u!",
-                         to_output_num, to_output_success, to_output_num - to_output_success);
-#endif
-            hm->hqos_port_dequeue_drop[hqos_port_id].counters[thread_index] += (to_output_num - to_output_success);
-
-            vlib_get_buffer_indices(hm->vlib_main,
-                                    dequeue_pkts + to_output_success,
-                                    free_buffer_indices,
-                                    (to_output_num - to_output_success));
-
-            vlib_buffer_free(hm->vlib_main, free_buffer_indices, (to_output_num - to_output_success));
-        }
-    }
-
-    return to_output_success;
-}
-
 static uword
 hqos_sched_worker_fn (vlib_main_t * vm,
                       vlib_node_runtime_t * node,
@@ -237,7 +150,7 @@ hqos_sched_worker_fn (vlib_main_t * vm,
 {
     hqos_main_t *hm = &hqos_main;
     u32 thread_index = vlib_get_thread_index ();
-    uword hqos_port_id;
+    u32 *port_id;
 
     u32 output_pkt = 0;
 
@@ -245,22 +158,18 @@ hqos_sched_worker_fn (vlib_main_t * vm,
     if (clib_bitmap_is_zero(hm->hqos_enabled_by_sw_if))
         return 0;
 
-    //foreach all hqos_port
-    hqos_port_id = clib_bitmap_first_set(hm->hqos_port_bitmap);
-    while(hqos_port_id != ~0)
+    u64 cycles = clib_cpu_time_now ();
+
+    vec_foreach (port_id, hm->hqos_sched_worker_ports[thread_index])
     {
-        //Check if the current hqos_port_id is attached to the current thread
-        if (hm->hqos_port_sched_mapping_worker[hqos_port_id] == (~0) ||
-            hm->hqos_port_sched_mapping_worker[hqos_port_id] != thread_index)
-        {
-            hqos_port_id = clib_bitmap_next_set(hm->hqos_port_bitmap, hqos_port_id + 1);
-            continue;
-        }
-
-        output_pkt += hqos_sched_worker_hqos_port(hm, hqos_port_id, thread_index);
-
-        hqos_port_id = clib_bitmap_next_set(hm->hqos_port_bitmap, hqos_port_id + 1);
+        u32 n_out = hqos_sched_run_port (hm, *port_id, thread_index, cycles, 0);
+        if (n_out)
+            hqos_postprocess_tx_burst (
+                vm, node, hm->hqos_port_fifo_vec[*port_id].dequeue_pkts, n_out,
+                hm->sw_if_sched_tx_node_next_index);
+        output_pkt += n_out;
     }
+
     return output_pkt;
 }
 
@@ -272,4 +181,10 @@ VLIB_REGISTER_NODE(hqos_sched_node) = {
     .n_errors = HQOS_N_ERROR,
     .error_counters = hqos_error_counters,
     .function = hqos_sched_worker_fn,
+    .flags = VLIB_NODE_FLAG_TRACE_SUPPORTED,
+    .format_trace = format_hqos_postprocess_trace,
+    .n_next_nodes = 1,
+    .next_nodes = {
+        [0] = "error-drop",
+    },
 };

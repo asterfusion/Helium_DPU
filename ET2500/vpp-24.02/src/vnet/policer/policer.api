@@ -13,7 +13,7 @@
  * limitations under the License.
  */
 
-option version = "3.0.0";
+option version = "3.1.0";
 
 import "vnet/interface_types.api";
 import "vnet/policer/policer_types.api";
@@ -187,6 +187,57 @@ define policer_add_reply
   u32 context;
   i32 retval;
   u32 policer_index;
+};
+
+typedef policer_bulk_entry
+{
+  bool is_add;
+  string name[64];
+  vl_api_policer_config_t infos;
+};
+
+typedef policer_bulk_result
+{
+  i32 retval;
+  u32 policer_index;
+};
+
+define policer_bulk_add_del
+{
+  u32 client_index;
+  u32 context;
+  u32 count;
+  vl_api_policer_bulk_entry_t entries[count];
+};
+
+define policer_bulk_add_del_reply
+{
+  u32 context;
+  i32 retval;
+  u32 count;
+  vl_api_policer_bulk_result_t results[count];
+};
+
+typedef policer_bulk_update_entry
+{
+  u32 policer_index;
+  vl_api_policer_config_t infos;
+};
+
+define policer_bulk_update
+{
+  u32 client_index;
+  u32 context;
+  u32 count;
+  vl_api_policer_bulk_update_entry_t entries[count];
+};
+
+define policer_bulk_update_reply
+{
+  u32 context;
+  i32 retval;
+  u32 count;
+  vl_api_policer_bulk_result_t results[count];
 };
 
 /** \brief Get list of policers

@@ -8,6 +8,7 @@ add_vpp_plugin(hqos
   sched/sched.c
 
   fifo/fifo.c
+  fifo/fifo_test.c
 
   preprocess_node.c
   process_node.c
@@ -20,7 +21,6 @@ add_vpp_plugin(hqos
 
   MULTIARCH_SOURCES
   preprocess_node.c
-  postprocess_node.c
   process_node.c
 
   API_FILES

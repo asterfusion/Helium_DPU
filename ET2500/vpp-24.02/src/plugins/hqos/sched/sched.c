@@ -185,6 +185,10 @@ hqos_sched_port_check_params(hqos_sched_port_params *params)
         return -EINVAL;
     }
 
+    if (params->n_burst_size == 0 ||
+        params->n_burst_size > VLIB_FRAME_SIZE)
+        return -EINVAL;
+
     return 0;
 }
 
@@ -334,6 +338,7 @@ hqos_sched_subport_config_qsize(hqos_sched_subport *subport)
     subport->qsize_sum = subport->qsize_add[i - 1] + subport->qsize[HQOS_SCHED_TRAFFIC_CLASS_BE];
 }
 
+#ifdef HQOS_SCHED_DEBUG
 static void
 hqos_sched_port_log_pipe_profile(hqos_sched_subport *subport, u32 i)
 {
@@ -362,7 +367,9 @@ hqos_sched_port_log_pipe_profile(hqos_sched_subport *subport, u32 i)
                  p->wrr_cost[0], p->wrr_cost[1], p->wrr_cost[2], p->wrr_cost[3],
                  p->wrr_cost[4], p->wrr_cost[5], p->wrr_cost[6], p->wrr_cost[7]);
 }
+#endif
 
+#ifdef HQOS_SCHED_DEBUG
 static void
 hqos_sched_port_log_subport_profile(hqos_sched_port *port, u32 i)
 {
@@ -384,6 +391,7 @@ hqos_sched_port_log_subport_profile(hqos_sched_port *port, u32 i)
                  p->tc_credits_per_period[4], p->tc_credits_per_period[5], p->tc_credits_per_period[6], p->tc_credits_per_period[7],
                  p->tc_credits_per_period[8]);
 }
+#endif
 
 static void
 hqos_sched_pipe_profile_convert(hqos_sched_subport *subport,
@@ -507,7 +515,9 @@ hqos_sched_subport_config_pipe_profile_table(hqos_sched_subport *subport,
         hqos_sched_pipe_profile *dst = subport->pipe_profiles + i;
 
         hqos_sched_pipe_profile_convert(subport, src, dst, rate);
+#ifdef HQOS_SCHED_DEBUG
         hqos_sched_port_log_pipe_profile(subport, i);
+#endif
     }
 
     subport->pipe_tc_be_rate_max = 0;
@@ -532,7 +542,9 @@ hqos_sched_port_config_subport_profile_table(hqos_sched_port *port,
         hqos_sched_subport_profile *dst = port->subport_profiles + i;
 
         hqos_sched_subport_profile_convert(src, dst, rate);
+#ifdef HQOS_SCHED_DEBUG
         hqos_sched_port_log_subport_profile(port, i);
+#endif
     }
 }
 
@@ -716,6 +728,7 @@ hqos_sched_port_config(hqos_sched_port_params *params)
     port->n_pipes_per_subport = params->n_pipes_per_subport;
     port->n_pipes_per_subport_log2 = hqos_count_trailing_zeros_32(params->n_pipes_per_subport);
     port->n_queue_size = params->n_queue_size;
+    port->n_burst_size = params->n_burst_size;
 
     for (i = 0; i < HQOS_SCHED_TRAFFIC_CLASSES_PER_PIPE; i++)
         port->pipe_queue[i] = i;
@@ -753,6 +766,7 @@ hqos_sched_port_config(hqos_sched_port_params *params)
     /* Grinders */
     port->pkts_out = NULL;
     port->n_pkts_out = 0;
+    port->n_pkts_queued = 0;
     port->subport_id = 0;
 
     return port;
@@ -818,7 +832,9 @@ hqos_sched_port_subport_profile_add(hqos_sched_port *port,
     *subport_profile_id = port->n_subport_profiles;
     port->n_subport_profiles++;
 
+#ifdef HQOS_SCHED_DEBUG
     hqos_sched_port_log_subport_profile(port, *subport_profile_id);
+#endif
 
     return 0;
 }
@@ -858,7 +874,9 @@ hqos_sched_port_subport_profile_update(hqos_sched_port *port,
 
     hqos_sched_subport_profile_convert(params, dst, port->rate);
 
+#ifdef HQOS_SCHED_DEBUG
     hqos_sched_port_log_subport_profile(port, subport_profile_id);
+#endif
 
     return 0;
 }
@@ -918,7 +936,9 @@ hqos_sched_subport_pipe_profile_add(hqos_sched_port *port,
     }
 
 
+#ifdef HQOS_SCHED_DEBUG
     hqos_sched_port_log_pipe_profile(s, *pipe_profile_id);
+#endif
 
     return 0;
 }
@@ -941,7 +961,7 @@ hqos_sched_subport_pipe_profile_update(hqos_sched_port *port,
     }
 
     /* Subport id not exceeds the max limit */
-    if (subport_id > port->n_subports_per_port) {
+    if (subport_id >= port->n_subports_per_port) {
         clib_warning("%s: Incorrect value for subport id", __func__);
         return -EINVAL;
     }
@@ -974,7 +994,9 @@ hqos_sched_subport_pipe_profile_update(hqos_sched_port *port,
         s->tc_ov_wm = s->tc_ov_wm_max;
     }
 
+#ifdef HQOS_SCHED_DEBUG
     hqos_sched_port_log_pipe_profile(s, pipe_profile_id);
+#endif
 
     return 0;
 }
@@ -1164,7 +1186,9 @@ hqos_sched_subport_config(hqos_sched_port *port,
 
     }
 
+#ifdef HQOS_SCHED_DEBUG
     hqos_sched_port_log_subport_profile(port, subport_profile_id);
+#endif
 
     return 0;
 
@@ -1287,6 +1311,45 @@ out:
     return ret;
 }
 
+
+static __clib_noinline int
+hqos_sched_port_cman_drop_slow (hqos_sched_port *port,
+                                hqos_sched_subport *subport,
+                                vlib_buffer_t *pkt, u32 qindex,
+                                u32 pkt_len, u16 qlen)
+{
+    u32 tc_index = hqos_sched_port_pipe_tc (port, qindex);
+
+    if (subport->cman == HQOS_SCHED_CMAN_RED)
+    {
+        hqos_red_config *red_cfg = &subport->red_config[tc_index][
+            vlib_buffer_hqos_color_get (pkt)];
+        hqos_red *red;
+
+        if ((red_cfg->min_th | red_cfg->max_th) == 0)
+            return 0;
+        red = subport->queue_cman.red + qindex;
+        return hqos_red_enqueue (red_cfg, red, qlen, port->time);
+    }
+
+    return hqos_pie_enqueue (&subport->pie_config[tc_index],
+                             subport->queue_cman.pie + qindex, qlen,
+                             pkt_len, port->time_cpu_cycles);
+}
+
+static __clib_noinline void
+hqos_sched_port_drop_slow (hqos_sched_port *port,
+                           hqos_sched_subport *subport, u32 qindex,
+                           vlib_buffer_t *pkt, u32 pkt_len,
+                           u32 n_pkts_cman_dropped)
+{
+    vlib_main_t *vm = hqos_vlib_get_main ();
+    vlib_buffer_free_one (vm, vlib_get_buffer_index (vm, pkt));
+    hqos_sched_port_update_subport_stats_on_drop (
+        port, subport, qindex, pkt_len, n_pkts_cman_dropped);
+    hqos_sched_port_update_queue_stats_on_drop (
+        subport, qindex, pkt_len, n_pkts_cman_dropped);
+}
 
 /*
  * The enqueue function implements a 4-level pipeline with each stage
@@ -1505,16 +1568,19 @@ hqos_sched_port_enqueue(hqos_sched_port *port, vlib_buffer_t **pkts, u32 n_pkts)
 }
 
 int
-hqos_sched_port_dequeue(hqos_sched_port *port, vlib_buffer_t **pkts, u32 n_pkts)
+hqos_sched_port_enqueue_at(hqos_sched_port *port, vlib_buffer_t **pkts,
+                           u32 n_pkts, u64 cycles)
+{
+    hqos_sched_port_time_resync_at(port, cycles);
+    return hqos_sched_port_enqueue(port, pkts, n_pkts);
+}
+
+static int
+hqos_sched_port_dequeue_internal(hqos_sched_port *port, u32 n_pkts)
 {
     hqos_sched_subport *subport;
     u32 subport_id = port->subport_id;
     u32 i, n_subports = 0, count;
-
-    port->pkts_out = pkts;
-    port->n_pkts_out = 0;
-
-    hqos_sched_port_time_resync(port);
 
     /* Take each queue in the grinder one step further */
     for (i = 0, count = 0; ; i++)  {
@@ -1548,6 +1614,23 @@ hqos_sched_port_dequeue(hqos_sched_port *port, vlib_buffer_t **pkts, u32 n_pkts)
     }
 
     return count;
+}
+
+int
+hqos_sched_port_dequeue_at(hqos_sched_port *port, vlib_buffer_t **pkts,
+                           u32 n_pkts, u64 cycles)
+{
+    port->pkts_out = pkts;
+    port->n_pkts_out = 0;
+    hqos_sched_port_time_resync_at(port, cycles);
+    return hqos_sched_port_dequeue_internal(port, n_pkts);
+}
+
+int
+hqos_sched_port_dequeue(hqos_sched_port *port, vlib_buffer_t **pkts, u32 n_pkts)
+{
+    return hqos_sched_port_dequeue_at(port, pkts, n_pkts,
+                                      clib_cpu_time_now());
 }
 
 
