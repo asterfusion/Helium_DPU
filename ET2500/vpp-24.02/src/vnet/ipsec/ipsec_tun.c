@@ -44,6 +44,12 @@ vlib_log_class_t ipsec_tun_protect_logger;
  */
 ipsec_tun_protect_t *ipsec_tun_protect_pool;
 
+/* Debug counters for ipsec_tun_protect_pool lifecycle */
+static u64 ipsec_tun_protect_update_calls;
+static u64 ipsec_tun_protect_pool_adds;
+static u64 ipsec_tun_protect_pool_dels;	
+static u64 ipsec_tun_protect_update_fails;
+
 /**
  * Adj delegate registered type
  */
@@ -620,6 +626,8 @@ ipsec_tun_protect_update (u32 sw_if_index,
   ipsec_main_t *im;
   int rv;
 
+  ipsec_tun_protect_update_calls++;
+
   if (NULL == nh)
     nh = &IP_ADDR_ALL_0;
 
@@ -673,6 +681,7 @@ ipsec_tun_protect_update (u32 sw_if_index,
 	}
 
       pool_get_zero (ipsec_tun_protect_pool, itp);
+      ipsec_tun_protect_pool_adds++;
 
       itp->itp_sw_if_index = sw_if_index;
       itp->itp_ai = ADJ_INDEX_INVALID;
@@ -759,6 +768,8 @@ ipsec_tun_protect_update (u32 sw_if_index,
   vec_free (sas_in);
 
 out:
+  if (rv)
+    ipsec_tun_protect_update_fails++;
   return (rv);
 }
 
@@ -825,6 +836,8 @@ ipsec_tun_protect_del_by_idx (index_t itpi)
 
   clib_mem_free (itp->itp_key);
   pool_put (ipsec_tun_protect_pool, itp);
+  ipsec_tun_protect_pool_dels++;
+  //itp_db.id_itf[itp->itp_sw_if_index].id_itp = INDEX_INVALID;
 
   return (0);
 }
@@ -1096,6 +1109,49 @@ ipsec_tunnel_protect_init (vlib_main_t *vm)
 
   return 0;
 }
+
+static clib_error_t *
+show_ipsec_tun_protect_stats_fn (vlib_main_t *vm,
+				 unformat_input_t *input,
+				 vlib_cli_command_t *cmd)
+{
+  vlib_cli_output (vm, "ipsec_tun_protect_update calls:  %llu",
+		   ipsec_tun_protect_update_calls);
+  vlib_cli_output (vm, "ipsec_tun_protect_update fails:  %llu",
+		   ipsec_tun_protect_update_fails);
+  vlib_cli_output (vm, "ipsec_tun_protect_pool adds:    %llu",
+		   ipsec_tun_protect_pool_adds);
+  vlib_cli_output (vm, "ipsec_tun_protect_pool dels:    %llu",
+		   ipsec_tun_protect_pool_dels);
+  vlib_cli_output (vm, "ipsec_tun_protect_pool current: %u",
+		   pool_elts (ipsec_tun_protect_pool));
+  return 0;
+}
+
+VLIB_CLI_COMMAND (show_ipsec_tun_protect_stats_command, static) = {
+  .path = "show ipsec tunnel stats",
+  .short_help = "Show ipsec tunnel protect pool statistics",
+  .function = show_ipsec_tun_protect_stats_fn,
+};
+
+static clib_error_t *
+clear_ipsec_tun_protect_stats_fn (vlib_main_t *vm,
+				  unformat_input_t *input,
+				  vlib_cli_command_t *cmd)
+{
+  ipsec_tun_protect_update_calls = 0;
+  ipsec_tun_protect_update_fails = 0;
+  ipsec_tun_protect_pool_adds = 0;
+  ipsec_tun_protect_pool_dels = 0;
+  vlib_cli_output (vm, "cleared");
+  return 0;
+}
+
+VLIB_CLI_COMMAND (clear_ipsec_tun_protect_stats_command, static) = {
+  .path = "clear ipsec tunnel stats",
+  .short_help = "Clear ipsec tunnel protect pool statistics",
+  .function = clear_ipsec_tun_protect_stats_fn,
+};
 
 VLIB_INIT_FUNCTION (ipsec_tunnel_protect_init);
 
