@@ -192,9 +192,11 @@ cnxk_pktio_init_vlib_from_cq (vlib_main_t *vm, i32 data_off, u64 *cq_hdr,
       if (off_flags & CNXK_PKTIO_RX_OFF_FLAG_OUTER_CKSUM)
 	ptd->out_flags |= (rxp->u[0] >> 20) & 0xFFF;
 
+      u16 laptr = rxp->parse.laptr;
+
       b->current_length = rxp->parse.pkt_lenm1 + 1;
       b->flow_id = rxp->parse.match_id;
-      ptd->out_user_nstats += b->current_length;
+      ptd->out_user_nstats += b->current_length - laptr;
 
       if (fp_flags & CNXK_PKTIO_FP_FLAG_TRACE_EN)
 	clib_memcpy_fast (b->pre_data, &rxp->parse, rx_parse_bytes);
@@ -204,6 +206,9 @@ cnxk_pktio_init_vlib_from_cq (vlib_main_t *vm, i32 data_off, u64 *cq_hdr,
 					  off_flags, 0 /* is_ipsec */);
       else
 	*n_segs += 1;
+
+      if (PREDICT_FALSE (laptr))
+	vlib_buffer_advance (b, laptr);
 
       return b;
     }
@@ -744,6 +749,11 @@ cnxk_pkts_recv_process_burst (vlib_main_t *vm, vlib_node_runtime_t *node,
 	  b[2]->flow_id = rxp2->u[3] >> 48;
 	  b[3]->flow_id = rxp3->u[3] >> 48;
 
+	  u16 laptr0 = rxp0->parse.laptr;
+	  u16 laptr1 = rxp1->parse.laptr;
+	  u16 laptr2 = rxp2->parse.laptr;
+	  u16 laptr3 = rxp3->parse.laptr;
+
 	  b[0]->current_length = (rxp0->u[1] & 0xFFFF) + 1;
 	  b[1]->current_length = (rxp1->u[1] & 0xFFFF) + 1;
 	  b[2]->current_length = (rxp2->u[1] & 0xFFFF) + 1;
@@ -782,6 +792,15 @@ cnxk_pkts_recv_process_burst (vlib_main_t *vm, vlib_node_runtime_t *node,
 	    }
 	  else
 	    n_segs += 4;
+
+	  if (PREDICT_FALSE (laptr0 | laptr1 | laptr2 | laptr3))
+	    {
+	      ptd->out_user_nstats -= laptr0 + laptr1 + laptr2 + laptr3;
+	      vlib_buffer_advance (buffer0, laptr0);
+	      vlib_buffer_advance (buffer1, laptr1);
+	      vlib_buffer_advance (buffer2, laptr2);
+	      vlib_buffer_advance (buffer3, laptr3);
+	    }
 	}
       else if (n_from_cpt == 4)
 	{

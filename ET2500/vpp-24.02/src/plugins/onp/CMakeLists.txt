@@ -21,6 +21,10 @@ if (${ASROUTER_NAME} MATCHES "octeon10")
   add_compile_definitions(VPP_PLATFORM_ET2500)
 endif()
 
+# PF side forwarding of VF mbox messages to the AF (kernel VF as PHC provider).
+# ONP_ROC_USE_MSIX_INTERRUPTS stays off: it is a global switch for all ROC irqs.
+add_compile_definitions(ONP_ROC_USE_MBOX_THREAD)
+
 include_directories (${CMAKE_CURRENT_SOURCE_DIR}/drv/roc/base/)
 include_directories (${CMAKE_CURRENT_SOURCE_DIR}/drv/roc/)
 

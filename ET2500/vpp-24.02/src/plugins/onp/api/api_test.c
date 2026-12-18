@@ -482,6 +482,40 @@ vl_api_onp_pktio_rx_queue_stat_details_t_handler(vl_api_onp_pktio_rx_queue_stat_
   vam->result_ready = 1;
 }
 
+static int
+api_onp_pktio_ptp_vf_flow_set (vat_main_t *vam)
+{
+  unformat_input_t *i = vam->input;
+  vl_api_onp_pktio_ptp_vf_flow_set_t *mp;
+  u32 sw_if_index = ~0;
+  u32 vf_id = 0;
+  u8 is_add = 1;
+  int ret;
+
+  while (unformat_check_input (i) != UNFORMAT_END_OF_INPUT)
+    {
+      if (unformat (i, "sw_if_index %u", &sw_if_index))
+        ;
+      else if (unformat (i, "vf_id %u", &vf_id))
+        ;
+      else if (unformat (i, "del"))
+        is_add = 0;
+      else if (unformat (i, "add"))
+        is_add = 1;
+      else
+        break;
+    }
+
+  M (ONP_PKTIO_PTP_VF_FLOW_SET, mp);
+  mp->sw_if_index = htonl (sw_if_index);
+  mp->vf_id = htons ((u16) vf_id);
+  mp->is_add = is_add;
+
+  S (mp);
+  W (ret);
+  return ret;
+}
+
 #include <onp/api/onp.api_test.c>
 
 /*

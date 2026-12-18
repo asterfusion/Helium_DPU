@@ -1457,6 +1457,17 @@ cnxk_drv_pktio_queues_ctx_dump (vlib_main_t *vm, u16 pktio_idx, FILE *file)
   return roc_nix_queues_ctx_dump (&ops_map->pktio.nix, file);
 }
 
+i32
+cnxk_drv_pktio_ptp_vf_flow_set (vlib_main_t *vm, u16 pktio_index, u16 vf_id,
+				bool is_add)
+{
+  cnxk_pktio_ops_map_t *ops_map = cnxk_pktio_get_pktio_ops (pktio_index);
+
+  ASSERT (vm->thread_index == 0);
+
+  return cnxk_pktio_ptp_vf_flow_set (vm, &ops_map->pktio, vf_id, is_add);
+}
+
 u32
 cnxk_drv_pktio_get_lmac_speed(enum LMAC_TYPE lmac_type)
 {
