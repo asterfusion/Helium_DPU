@@ -278,6 +278,15 @@ vat_builtin_main_init (vlib_main_t *vm)
   return 0;
 }
 
+/*
+ * Set to 1 once vl_api_clnt_process enters its main loop.
+ * Used by vl_mem_api_handle_rpc() to decide whether it is safe
+ * to release the worker barrier between RPC batches.
+ * During startup, workers may not be fully initialized, so
+ * we must not release the barrier early.
+ */
+int vl_api_clnt_main_loop_started = 0;
+
 static uword
 vl_api_clnt_process (vlib_main_t *vm, vlib_node_runtime_t *node,
 		     vlib_frame_t *f)
@@ -342,6 +351,7 @@ vl_api_clnt_process (vlib_main_t *vm, vlib_node_runtime_t *node,
     vl_api_save_msg_table ();
 
   /* $$$ pay attention to frame size, control CPU usage */
+  vl_api_clnt_main_loop_started = 1;
   while (1)
     {
       /*
