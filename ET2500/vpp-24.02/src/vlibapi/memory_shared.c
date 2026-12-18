@@ -112,7 +112,7 @@ vl_msg_api_alloc_internal (svm_region_t *vlib_rp, int nbytes, int pool,
 	    rv->gc_mark_timestamp = now;
 	  else
 	    {
-	      if (now - rv->gc_mark_timestamp > 10)
+	      if (now - rv->gc_mark_timestamp > 300)
 		{
 		  if (CLIB_DEBUG > 0)
 		    {
