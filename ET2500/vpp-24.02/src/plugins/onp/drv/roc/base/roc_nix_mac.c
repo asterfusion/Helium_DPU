@@ -238,6 +238,7 @@ roc_nix_mac_link_info_get(struct roc_nix *roc_nix,
 	struct dev *dev = &nix->dev;
 	struct mbox *mbox = mbox_get(dev->mbox);
 	struct cgx_link_info_msg *rsp;
+	struct cgx_link_info_msg event = {0};
 	int rc;
 
 	mbox_alloc_msg_cgx_get_linkinfo(mbox);
@@ -253,9 +254,13 @@ roc_nix_mac_link_info_get(struct roc_nix *roc_nix,
 	link_info->fec = rsp->link_info.fec;
 	link_info->port = rsp->link_info.port;
 
+	if (dev->ops && dev->ops->vf_link_polling)
+		event.link_info = rsp->link_info;
 	rc = 0;
 exit:
 	mbox_put(mbox);
+	if (!rc && dev->ops && dev->ops->vf_link_polling)
+		dev_update_polled_link(dev, &event);
 	return rc;
 }
 

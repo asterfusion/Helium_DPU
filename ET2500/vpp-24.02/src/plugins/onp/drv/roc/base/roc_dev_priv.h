@@ -45,6 +45,10 @@ struct dev_ops {
 	link_status_get_t link_status_get;
 	q_err_cb_t q_err_cb;
 	repte_notify_t repte_notify;
+	pthread_mutex_t vf_link_lock;
+	struct cgx_link_user_info vf_link;
+	bool vf_link_valid;
+	bool vf_link_polling;
 };
 
 #define dev_is_vf(dev) ((dev)->hwcap & DEV_HWCAP_F_VF)
@@ -122,6 +126,7 @@ extern uint16_t dev_sclk_freq;
 int dev_init(struct dev *dev, struct plt_pci_device *pci_dev);
 int dev_fini(struct dev *dev, struct plt_pci_device *pci_dev);
 int dev_active_vfs(struct dev *dev);
+void dev_update_polled_link(struct dev *dev, struct cgx_link_info_msg *event);
 
 int dev_irq_register(struct plt_intr_handle *intr_handle,
 		     plt_intr_callback_fn cb, void *data, unsigned int vec);

@@ -510,6 +510,16 @@ skip_dev_init:
 	if (rc)
 		goto unregister_irqs;
 
+	if (dev->maxvf && !roc_nix_is_vf_or_sdp(roc_nix) && !nix->lbk_link &&
+	    !nix->esw_link) {
+		struct roc_nix_link_info initial = {0};
+
+		dev->ops->vf_link_polling = true;
+		/* Later successful port polls also seed the cache if this read fails. */
+		if (roc_nix_mac_link_info_get(roc_nix, &initial))
+			plt_warn("Initial physical link query failed for PF %u", dev->pf);
+	}
+
 	/* Get NIX HW info */
 	roc_nix_get_hw_info(roc_nix);
 	nix->dev.drv_inited = true;

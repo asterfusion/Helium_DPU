@@ -702,6 +702,41 @@ vl_api_onp_pktio_rx_queue_stat_dump_t_handler (vl_api_onp_pktio_rx_queue_stat_du
     return;
 }
 
+static void
+vl_api_onp_pktio_ptp_vf_flow_set_t_handler (
+  vl_api_onp_pktio_ptp_vf_flow_set_t *mp)
+{
+  u32 sw_if_index = ntohl (mp->sw_if_index);
+  u16 vf_id = ntohs (mp->vf_id);
+  vnet_main_t *vnm = vnet_get_main ();
+  vlib_main_t *vm = vlib_get_main ();
+  onp_main_t *om = onp_get_main ();
+  vnet_hw_interface_t *hi;
+  onp_pktio_t *op;
+  int rv = 0;
+
+  if (!vnet_sw_interface_is_api_valid (vnm, sw_if_index))
+    {
+      rv = VNET_API_ERROR_INVALID_SW_IF_INDEX;
+      goto done;
+    }
+
+  hi = vnet_get_sup_hw_interface (vnm, sw_if_index);
+  if (pool_is_free_index (om->onp_pktios, hi->dev_instance))
+    {
+      rv = VNET_API_ERROR_INVALID_SW_IF_INDEX;
+      goto done;
+    }
+
+  op = pool_elt_at_index (om->onp_pktios, hi->dev_instance);
+  rv = cnxk_drv_pktio_ptp_vf_flow_set (vm, op->cnxk_pktio_index, vf_id,
+				       mp->is_add);
+
+done:
+  ONP_REPLY_MACRO (VL_API_ONP_PKTIO_PTP_VF_FLOW_SET_REPLY,
+		   onp_pktio_ptp_vf_flow_set, );
+}
+
 #include <onp/api/onp.api.c>
 
 static clib_error_t *
