@@ -69,7 +69,7 @@ _(256+sizeof(ring_alloc_t), 128)                \
 _(1024+sizeof(ring_alloc_t), 64)
 
 #define foreach_clnt_aring_size                 \
- _(1024+sizeof(ring_alloc_t), 1024)             \
+ _(1024+sizeof(ring_alloc_t), 4096)             \
  _(2048+sizeof(ring_alloc_t), 128)              \
  _(4096+sizeof(ring_alloc_t), 8)
 

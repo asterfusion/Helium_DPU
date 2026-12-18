@@ -501,6 +501,13 @@ typedef struct
 
 typedef struct
 {
+  u64 ispi;
+  ip_address_t iaddr;
+  ip_address_t raddr;
+} ikev2_sa_init_key_t;
+
+typedef struct
+{
   CLIB_CACHE_LINE_ALIGN_MARK (cacheline0);
 
   /* pool of IKEv2 Security Associations */
@@ -508,6 +515,7 @@ typedef struct
 
   /* hash */
   uword *sa_by_rspi;
+  mhash_t sa_init_by_key;
 
   EVP_CIPHER_CTX *evp_ctx;
   HMAC_CTX *hmac_ctx;

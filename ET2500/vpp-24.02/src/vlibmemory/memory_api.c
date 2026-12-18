@@ -934,6 +934,23 @@ vl_mem_api_handle_msg_main (vlib_main_t * vm, vlib_node_runtime_t * node)
 				    0 /* is_private */ );
 }
 
+extern int vl_api_clnt_main_loop_started;
+
+/*
+ * RPC batching: when a large number of RPCs arrive at runtime
+ * (e.g. 2000 IPsec tunnels brought up simultaneously), holding
+ * the worker barrier for the entire batch (~40s) starves workers
+ * and causes IKE negotiation timeouts.  Release the barrier
+ * every RPC_BATCH_SIZE messages so workers can process data-plane
+ * packets between batches.
+ *
+ * Only do this after the API client process has entered its main
+ * loop (i.e. at runtime).  During startup, workers may not be
+ * fully initialized and must stay parked.
+ */
+#define RPC_BATCH_SIZE 16
+#define RPC_BATCH_THRESHOLD 64
+
 int
 vl_mem_api_handle_rpc (vlib_main_t * vm, vlib_node_runtime_t * node)
 {
@@ -963,16 +980,39 @@ vl_mem_api_handle_rpc (vlib_main_t * vm, vlib_node_runtime_t * node)
    *
    * We really need to rewrite RPC-based code...
    */
-  if (PREDICT_TRUE (vec_len (vm->processing_rpc_requests)))
+  int n_rpcs = vec_len (vm->processing_rpc_requests);
+  if (PREDICT_TRUE (n_rpcs))
     {
-      vl_msg_api_barrier_sync ();
-      for (i = 0; i < vec_len (vm->processing_rpc_requests); i++)
+      if (PREDICT_FALSE (vl_api_clnt_main_loop_started &&
+			 n_rpcs > RPC_BATCH_THRESHOLD))
 	{
-	  mp = vm->processing_rpc_requests[i];
-	  vl_mem_api_handler_with_vm_node (am, am->vlib_rp, (void *) mp, vm,
-					   node, 0 /* is_private */);
+	  /* Runtime with many RPCs: release barrier between batches */
+	  for (i = 0; i < n_rpcs; i++)
+	    {
+	      if (i % RPC_BATCH_SIZE == 0)
+		{
+		  if (i > 0)
+		    vl_msg_api_barrier_release ();
+		  vl_msg_api_barrier_sync ();
+		}
+	      mp = vm->processing_rpc_requests[i];
+	      vl_mem_api_handler_with_vm_node (am, am->vlib_rp, (void *) mp,
+					       vm, node, 0 /* is_private */);
+	    }
+	  vl_msg_api_barrier_release ();
 	}
-      vl_msg_api_barrier_release ();
+      else
+	{
+	  /* Startup or few RPCs: original single-barrier path */
+	  vl_msg_api_barrier_sync ();
+	  for (i = 0; i < n_rpcs; i++)
+	    {
+	      mp = vm->processing_rpc_requests[i];
+	      vl_mem_api_handler_with_vm_node (am, am->vlib_rp, (void *) mp,
+					       vm, node, 0 /* is_private */);
+	    }
+	  vl_msg_api_barrier_release ();
+	}
     }
 
   return 0;
