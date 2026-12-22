@@ -299,4 +299,5 @@ VLIB_REGISTER_NODE (ipoe_ip4_input_node) = {
 VNET_FEATURE_INIT (ipoe_ip4_input, static) = {
   .arc_name = "ip4-unicast",
   .node_name = "ipoe-ip4-input",
+  .runs_before = VNET_FEATURES ("cgnat-in2out-policy"),
 };
