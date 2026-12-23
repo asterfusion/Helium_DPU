@@ -127,6 +127,7 @@ typedef struct
   u32 interface_number_from_port_id : 1;
   u32 use_intel_phdr_cksum : 1;
   u32 int_unmaskable : 1;
+  u32 check_rx_frame_size : 1;
 } dpdk_driver_t;
 
 dpdk_driver_t *dpdk_driver_find (const char *name, const char **desc);
@@ -377,6 +378,7 @@ int dpdk_port_state_callback (dpdk_portid_t port_id,
 #define foreach_dpdk_error						\
   _(NONE, "no error")							\
   _(RX_PACKET_ERROR, "Rx packet errors")				\
+  _(RX_OVERSIZE, "Rx frame exceeds port maximum")			\
   _(RX_BAD_FCS, "Rx bad fcs")						\
   _(IP_CHECKSUM_ERROR, "Rx ip checksum errors")				\
   _(RX_ALLOC_FAIL, "rx buf alloc from free list failed")		\

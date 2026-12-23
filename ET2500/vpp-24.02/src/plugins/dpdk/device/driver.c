@@ -120,6 +120,7 @@ static dpdk_driver_t dpdk_drivers[] = {
   },
   {
     .drivers = DPDK_DRIVERS ({ "net_virtio", "Red Hat Virtio" }),
+    .check_rx_frame_size = 1,
     .interface_name_prefix = "GigabitEthernet",
     .n_rx_desc = 256,
     .n_tx_desc = 256,

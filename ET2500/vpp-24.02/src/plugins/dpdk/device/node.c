@@ -340,6 +340,30 @@ dpdk_process_lro_offload (dpdk_device_t *xd, dpdk_per_thread_data_t *ptd,
 }
 
 static_always_inline u32
+dpdk_filter_rx_frames (struct rte_mbuf **mbufs, u32 count, u32 max_frame_size)
+{
+  u32 kept = 0;
+  for (u32 i = 0; i < count; i++)
+    {
+      struct rte_mbuf *mb = mbufs[i];
+      /* Virtio supplies the complete chain without the Ethernet FCS. */
+      u32 frame_size = rte_pktmbuf_pkt_len (mb) + RTE_ETHER_CRC_LEN;
+      if (mb->ol_flags & RTE_MBUF_F_RX_VLAN_STRIPPED)
+        frame_size += RTE_VLAN_HLEN;
+
+      /* LRO combines multiple wire frames into one packet. */
+      if (PREDICT_FALSE (frame_size > max_frame_size &&
+                         !(mb->ol_flags & RTE_MBUF_F_RX_LRO)))
+        {
+          rte_pktmbuf_free (mb);
+          continue;
+        }
+      mbufs[kept++] = mb;
+    }
+  return kept;
+}
+
+static_always_inline u32
 dpdk_device_input (vlib_main_t * vm, dpdk_main_t * dm, dpdk_device_t * xd,
 		   vlib_node_runtime_t * node, u32 thread_index, u16 queue_id)
 {
@@ -377,6 +401,23 @@ dpdk_device_input (vlib_main_t * vm, dpdk_main_t * dm, dpdk_device_t * xd,
 
   if (n_rx_packets == 0)
     return 0;
+
+  if (xd->driver && xd->driver->check_rx_frame_size)
+    {
+      vnet_hw_interface_t *hi =
+        vnet_get_hw_interface (vnet_get_main (), xd->hw_if_index);
+      u32 kept = dpdk_filter_rx_frames (ptd->mbufs, n_rx_packets,
+                                        hi->max_frame_size);
+      if (PREDICT_FALSE (kept != n_rx_packets))
+        {
+          vlib_node_increment_counter (vm, node->node_index,
+                                       DPDK_ERROR_RX_OVERSIZE,
+                                       n_rx_packets - kept);
+          if (kept == 0)
+            return 0;
+          n_rx_packets = kept;
+        }
+    }
 
   /* Update buffer template */
   vnet_buffer (bt)->sw_if_index[VLIB_RX] = xd->sw_if_index;
