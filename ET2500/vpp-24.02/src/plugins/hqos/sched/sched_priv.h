@@ -79,18 +79,11 @@ hqos_sched_subport_pipe_qsize(hqos_sched_port *port, hqos_sched_subport *subport
     return subport->qsize[tc];
 }
 
-static_always_inline u32 
+static_always_inline u32
 hqos_sched_port_queues_per_port(hqos_sched_port *port)
 {
-    u32 n_queues = 0, i;
-
-    for (i = 0; i < port->n_subports_per_port; i++)
-    {
-        if (port->subports[i])
-            n_queues += hqos_sched_subport_pipe_queues(port->subports[i]);
-    }
-
-    return n_queues;
+    return port->n_subports_per_port * port->n_pipes_per_subport *
+           HQOS_SCHED_QUEUES_PER_PIPE;
 }
 
 static_always_inline u16 
