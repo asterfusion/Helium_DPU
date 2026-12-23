@@ -1443,6 +1443,7 @@ void hqos_queue_stat_get(u32 hqos_port_id, u32 hqos_subport_id, u32 hqos_pipe_id
     u32 queue_id;
     hqos_main_t *hm = &hqos_main;
     hqos_sched_port *hqos_port = NULL;
+    hqos_sched_subport *hqos_subport = NULL;
 
     if (hqos_port_id >= hm->hqos_node_port_max)
     {
@@ -1463,6 +1464,26 @@ void hqos_queue_stat_get(u32 hqos_port_id, u32 hqos_subport_id, u32 hqos_pipe_id
     }
 
     hqos_port = hm->hqos_port_ptr_vec[hqos_port_id];
+
+    if (hqos_subport_id >= hqos_port->n_subports_per_port || hqos_port->subports[hqos_subport_id] == NULL)
+    {
+        clib_warning ("%s :current hqos_subport_id invalid or not configured", __FUNCTION__);
+        return;
+    }
+
+    hqos_subport = hqos_port->subports[hqos_subport_id];
+
+    if (hqos_pipe_id >= hqos_subport->n_pipes_per_subport_enabled)
+    {
+        clib_warning ("%s :current hqos_pipe_id invalid", __FUNCTION__);
+        return;
+    }
+
+    if (hqos_queue_id >= HQOS_SCHED_QUEUES_PER_PIPE)
+    {
+        clib_warning ("%s :current hqos_queue_id invalid", __FUNCTION__);
+        return;
+    }
 
     queue_id = (hqos_subport_id << (hqos_port->n_pipes_per_subport_log2 + HQOS_SCHED_QUEUES_PER_PIPE_LOG2)) |
                (hqos_pipe_id  << (HQOS_SCHED_QUEUES_PER_PIPE_LOG2) ) |
