@@ -556,23 +556,60 @@ ipoe_session_add_batch (
   return IPOE_OK;
 }
 
-int
-ipoe_session_del (u64 external_index)
+static int
+ipoe_session_del_locked (u64 external_index, u64 generation)
 {
   ipoe_main_t *im = &ipoe_main;
   uword *p = hash_get (im->session_by_index, (uword) external_index);
   if (!p)
     return IPOE_ERROR_NO_SUCH_ENTRY;
+  if (generation &&
+      pool_elt_at_index (im->sessions, p[0])->generation != generation)
+    return IPOE_ERROR_GENERATION_STALE;
   if (pool_elt_at_index (im->sessions, p[0])->ip6_binding_count ||
       pool_elt_at_index (im->sessions, p[0])->ip6_qinq_route_count)
     return IPOE_ERROR_OBJECT_IN_USE;
-  vlib_worker_thread_barrier_sync (im->vlib_main);
   ipoe_session_t *session = pool_elt_at_index (im->sessions, p[0]);
   session->admin_state = 0;
   session->upstream_policer_index = ~0u;
   session->downstream_policer_index = ~0u;
   session->hqos_user_id = UINT32_MAX;
   ipoe_session_remove_index (p[0], 1);
+  return IPOE_OK;
+}
+
+int
+ipoe_session_del (u64 external_index)
+{
+  ipoe_main_t *im = &ipoe_main;
+  int rv;
+
+  vlib_worker_thread_barrier_sync (im->vlib_main);
+  rv = ipoe_session_del_locked (external_index, 0);
+  vlib_worker_thread_barrier_release (im->vlib_main);
+  return rv;
+}
+
+int
+ipoe_session_del_batch (const u64 *external_indices,
+			const u64 *generations, u32 count,
+			ipoe_session_del_batch_result_t *results)
+{
+  ipoe_main_t *im = &ipoe_main;
+  u32 i;
+
+  if (!external_indices || !generations || !results || !count ||
+      count > IPOE_SESSION_DEL_BATCH_MAX)
+    return IPOE_ERROR_INVALID_VALUE;
+
+  vlib_worker_thread_barrier_sync (im->vlib_main);
+  for (i = 0; i < count; i++)
+    {
+      results[i].external_index = external_indices[i];
+      results[i].generation = generations[i];
+      results[i].retval = ipoe_session_del_locked (
+	external_indices[i], generations[i]);
+    }
   vlib_worker_thread_barrier_release (im->vlib_main);
   return IPOE_OK;
 }
