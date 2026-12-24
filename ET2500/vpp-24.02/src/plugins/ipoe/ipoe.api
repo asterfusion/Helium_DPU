@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-option version = "1.6.0";
+option version = "1.7.0";
 
 import "vnet/interface_types.api";
 import "vnet/ip/ip_types.api";
@@ -143,6 +143,35 @@ define ipoe_session_add_batch_v2_reply
   vl_api_ipoe_session_add_batch_result_t results[count];
 };
 
+typedef ipoe_session_del_batch_entry
+{
+  u64 index;
+  u64 generation;
+};
+
+typedef ipoe_session_del_batch_result
+{
+  u64 index;
+  u64 generation;
+  i32 retval;
+};
+
+define ipoe_session_del_batch
+{
+  u32 client_index;
+  u32 context;
+  u32 count;
+  vl_api_ipoe_session_del_batch_entry_t entries[count];
+};
+
+define ipoe_session_del_batch_reply
+{
+  u32 context;
+  i32 retval;
+  u32 count;
+  vl_api_ipoe_session_del_batch_result_t results[count];
+};
+
 typedef ipoe_session_snapshot_result
 {
   u64 index;
@@ -263,6 +292,36 @@ autoreply define ipoe_ip6_binding_add_del
   vl_api_interface_index_t sw_if_index;
   u64 external_index;
   vl_api_prefix_t prefix;
+};
+
+typedef ipoe_ip6_binding_batch_entry
+{
+  bool is_add;
+  vl_api_interface_index_t sw_if_index;
+  u64 external_index;
+  vl_api_prefix_t prefix;
+};
+
+typedef ipoe_ip6_binding_batch_result
+{
+  u64 external_index;
+  i32 retval;
+};
+
+define ipoe_ip6_binding_add_del_batch
+{
+  u32 client_index;
+  u32 context;
+  u32 count;
+  vl_api_ipoe_ip6_binding_batch_entry_t entries[count];
+};
+
+define ipoe_ip6_binding_add_del_batch_reply
+{
+  u32 context;
+  i32 retval;
+  u32 count;
+  vl_api_ipoe_ip6_binding_batch_result_t results[count];
 };
 
 autoreply define ipoe_qinq_ip6_route_add_del

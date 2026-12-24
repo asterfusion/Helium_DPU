@@ -484,6 +484,107 @@ vl_api_ipoe_session_quiesce_snapshot_batch_t_handler (
   vl_api_send_msg (reg, (u8 *) rmp);
 }
 
+static void
+vl_api_ipoe_session_del_batch_t_handler (
+  vl_api_ipoe_session_del_batch_t *mp)
+{
+  vl_api_ipoe_session_del_batch_reply_t *rmp;
+  ipoe_session_del_batch_result_t results[IPOE_SESSION_DEL_BATCH_MAX];
+  u64 indices[IPOE_SESSION_DEL_BATCH_MAX];
+  u64 generations[IPOE_SESSION_DEL_BATCH_MAX];
+  vl_api_registration_t *reg;
+  u32 count = ntohl (mp->count);
+  u32 i;
+  int rv = IPOE_OK;
+
+  if (!count || count > IPOE_SESSION_DEL_BATCH_MAX)
+    {
+      count = 0;
+      rv = IPOE_ERROR_INVALID_VALUE;
+    }
+  for (i = 0; i < count; i++)
+    {
+      indices[i] = clib_net_to_host_u64 (mp->entries[i].index);
+      generations[i] =
+	clib_net_to_host_u64 (mp->entries[i].generation);
+    }
+  if (rv == IPOE_OK)
+    rv = ipoe_session_del_batch (indices, generations, count, results);
+
+  reg = vl_api_client_index_to_registration (mp->client_index);
+  if (!reg)
+    return;
+  rmp = vl_msg_api_alloc (sizeof (*rmp) +
+			  count * sizeof (rmp->results[0]));
+  clib_memset (rmp, 0, sizeof (*rmp) + count * sizeof (rmp->results[0]));
+  rmp->_vl_msg_id = ntohs (REPLY_MSG_ID_BASE +
+			   VL_API_IPOE_SESSION_DEL_BATCH_REPLY);
+  rmp->context = mp->context;
+  rmp->retval = htonl (rv);
+  rmp->count = htonl (count);
+  for (i = 0; i < count; i++)
+    {
+      rmp->results[i].index =
+	clib_host_to_net_u64 (results[i].external_index);
+      rmp->results[i].generation =
+	clib_host_to_net_u64 (results[i].generation);
+      rmp->results[i].retval = htonl (results[i].retval);
+    }
+  vl_api_send_msg (reg, (u8 *) rmp);
+}
+
+static void
+vl_api_ipoe_ip6_binding_add_del_batch_t_handler (
+  vl_api_ipoe_ip6_binding_add_del_batch_t *mp)
+{
+  vl_api_ipoe_ip6_binding_add_del_batch_reply_t *rmp;
+  ipoe_ip6_binding_batch_entry_t entries[IPOE_IP6_BINDING_BATCH_MAX];
+  ipoe_ip6_binding_batch_result_t results[IPOE_IP6_BINDING_BATCH_MAX];
+  vl_api_registration_t *reg;
+  u32 count = ntohl (mp->count);
+  u32 i;
+  int rv = IPOE_OK;
+
+  clib_memset (entries, 0, sizeof (entries));
+  clib_memset (results, 0, sizeof (results));
+  if (!count || count > IPOE_IP6_BINDING_BATCH_MAX)
+    {
+      count = 0;
+      rv = IPOE_ERROR_INVALID_VALUE;
+    }
+  for (i = 0; i < count && rv == IPOE_OK; i++)
+    {
+      entries[i].is_add = mp->entries[i].is_add;
+      entries[i].sw_if_index = ntohl (mp->entries[i].sw_if_index);
+      entries[i].external_index =
+	clib_net_to_host_u64 (mp->entries[i].external_index);
+      rv = ipoe_api_decode_ip6_prefix (
+	&mp->entries[i].prefix, &entries[i].prefix,
+	&entries[i].prefix_length);
+    }
+  if (rv == IPOE_OK)
+    rv = ipoe_ip6_binding_add_del_batch (entries, count, results);
+
+  reg = vl_api_client_index_to_registration (mp->client_index);
+  if (!reg)
+    return;
+  rmp = vl_msg_api_alloc (sizeof (*rmp) +
+			  count * sizeof (rmp->results[0]));
+  clib_memset (rmp, 0, sizeof (*rmp) + count * sizeof (rmp->results[0]));
+  rmp->_vl_msg_id = ntohs (REPLY_MSG_ID_BASE +
+			   VL_API_IPOE_IP6_BINDING_ADD_DEL_BATCH_REPLY);
+  rmp->context = mp->context;
+  rmp->retval = htonl (rv);
+  rmp->count = htonl (count);
+  for (i = 0; i < count; i++)
+    {
+      rmp->results[i].external_index =
+	clib_host_to_net_u64 (results[i].external_index);
+      rmp->results[i].retval = htonl (results[i].retval);
+    }
+  vl_api_send_msg (reg, (u8 *) rmp);
+}
+
 #include <vnet/format_fns.h>
 #include <ipoe/ipoe.api.c>
 

@@ -35,9 +35,11 @@ ipoe_ip6_binding_kv (clib_bihash_kv_24_8_t *kv,
   kv->value = value;
 }
 
-int
-ipoe_ip6_binding_add_del (u32 sw_if_index, const ip6_address_t *prefix,
-			  u8 prefix_length, u64 external_index, u8 is_add)
+static int
+ipoe_ip6_binding_add_del_locked (u32 sw_if_index,
+				 const ip6_address_t *prefix,
+				 u8 prefix_length, u64 external_index,
+				 u8 is_add)
 {
   ipoe_main_t *im = &ipoe_main;
   clib_bihash_kv_24_8_t kv, result;
@@ -66,12 +68,8 @@ ipoe_ip6_binding_add_del (u32 sw_if_index, const ip6_address_t *prefix,
   if (!is_add && (!found || result.value != external_index))
     return found ? IPOE_ERROR_GENERATION_STALE : IPOE_ERROR_NO_SUCH_ENTRY;
 
-  vlib_worker_thread_barrier_sync (im->vlib_main);
   if (clib_bihash_add_del_24_8 (&im->ip6_binding_hash, &kv, is_add))
-    {
-      vlib_worker_thread_barrier_release (im->vlib_main);
-      return IPOE_ERROR_INVALID_VALUE;
-    }
+    return IPOE_ERROR_INVALID_VALUE;
   if (is_add)
     {
       pool_get_zero (im->ip6_bindings, binding);
@@ -91,6 +89,43 @@ ipoe_ip6_binding_add_del (u32 sw_if_index, const ip6_address_t *prefix,
 	  }
       session->ip6_binding_count--;
       im->ip6_prefix_length_refcount[prefix_length]--;
+    }
+  return IPOE_OK;
+}
+
+int
+ipoe_ip6_binding_add_del (u32 sw_if_index, const ip6_address_t *prefix,
+			  u8 prefix_length, u64 external_index, u8 is_add)
+{
+  ipoe_main_t *im = &ipoe_main;
+  int rv;
+
+  vlib_worker_thread_barrier_sync (im->vlib_main);
+  rv = ipoe_ip6_binding_add_del_locked (
+    sw_if_index, prefix, prefix_length, external_index, is_add);
+  vlib_worker_thread_barrier_release (im->vlib_main);
+  return rv;
+}
+
+int
+ipoe_ip6_binding_add_del_batch (
+  const ipoe_ip6_binding_batch_entry_t *entries, u32 count,
+  ipoe_ip6_binding_batch_result_t *results)
+{
+  ipoe_main_t *im = &ipoe_main;
+  u32 i;
+
+  if (!entries || !results || !count || count > IPOE_IP6_BINDING_BATCH_MAX)
+    return IPOE_ERROR_INVALID_VALUE;
+
+  vlib_worker_thread_barrier_sync (im->vlib_main);
+  for (i = 0; i < count; i++)
+    {
+      results[i].external_index = entries[i].external_index;
+      results[i].retval = ipoe_ip6_binding_add_del_locked (
+	entries[i].sw_if_index, &entries[i].prefix,
+	entries[i].prefix_length, entries[i].external_index,
+	entries[i].is_add);
     }
   vlib_worker_thread_barrier_release (im->vlib_main);
   return IPOE_OK;
