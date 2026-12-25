@@ -110,7 +110,7 @@ isolation_group_inline (vlib_main_t * vm,
           int group_index = find_isolation_group(group_id);
           if (group_index != -1) {
               for (int i = 0; i < isolation_groups[group_index].num_destinations; i++) {
-                  clib_warning("isolation group Checking destination_sw_if_indices[%d]: %d", i, isolation_groups[group_index].destination_sw_if_indices[i]);
+                  //clib_warning("isolation group Checking destination_sw_if_indices[%d]: %d", i, isolation_groups[group_index].destination_sw_if_indices[i]);
                   if (isolation_groups[group_index].destination_sw_if_indices[i] == tx_sw_if_index) {
                       next[0] = ISOLATION_GROUP_NEXT_DROP;
                       find = true;
