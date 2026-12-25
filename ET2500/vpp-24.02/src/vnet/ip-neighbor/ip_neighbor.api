@@ -20,7 +20,7 @@
     called through a shared memory interface. 
 */
 
-option version = "1.0.1";
+option version = "1.1.0";
 
 import "vnet/ip/ip_types.api";
 import "vnet/ethernet/ethernet_types.api";
@@ -77,6 +77,42 @@ define ip_neighbor_add_del_reply
   u32 context;
   i32 retval;
   u32 stats_index;
+};
+
+/** \brief IP neighbor batch add / del request
+    @param client_index - opaque cookie to identify the sender
+    @param context - sender context, to match reply w/ request
+    @param is_add - 1 to add neighbors, 0 to delete
+    @param n_neighbors - number of neighbors
+    @param neighbors - the neighbors to add/remove
+*/
+define ip_neighbor_add_del_batch
+{
+  u32 client_index;
+  u32 context;
+  bool is_add;
+  u32 n_neighbors;
+  vl_api_ip_neighbor_t neighbors[n_neighbors];
+};
+
+typedef ip_neighbor_batch_result
+{
+  i32 retval;
+  u32 stats_index;
+};
+
+/** \brief IP neighbor batch add / del reply
+    @param context - sender context, to match reply w/ request
+    @param retval - first error, if any
+    @param n_results - number of per-neighbor results
+    @param results - per-neighbor results in request order
+*/
+define ip_neighbor_add_del_batch_reply
+{
+  u32 context;
+  i32 retval;
+  u32 n_results;
+  vl_api_ip_neighbor_batch_result_t results[n_results];
 };
 
 /** \brief Dump IP neighbors

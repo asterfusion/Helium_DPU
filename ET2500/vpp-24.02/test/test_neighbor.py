@@ -85,6 +85,88 @@ class ARPTestCase(VppTestCase):
 
         super(ARPTestCase, self).tearDown()
 
+    def test_neighbor_batch(self):
+        mac1 = MACAddress("02:00:00:00:00:11")
+        mac2 = MACAddress("02:00:00:00:00:22")
+        items = [
+            {
+                "sw_if_index": self.pg1.sw_if_index,
+                "flags": VppEnum.vl_api_ip_neighbor_flags_t.IP_API_NEIGHBOR_FLAG_STATIC,
+                "mac_address": mac1,
+                "ip_address": "10.10.10.11",
+            },
+            {
+                "sw_if_index": self.pg1.sw_if_index,
+                "flags": VppEnum.vl_api_ip_neighbor_flags_t.IP_API_NEIGHBOR_FLAG_STATIC,
+                "mac_address": mac2,
+                "ip_address": "2001:db8::11",
+            },
+        ]
+        reply = self.vapi.ip_neighbor_add_del_batch(
+            is_add=True, n_neighbors=len(items), neighbors=items
+        )
+        self.assertEqual(reply.retval, 0)
+        self.assertEqual(reply.n_results, 2)
+        self.assertEqual([r.retval for r in reply.results], [0, 0])
+        self.assertTrue(find_nbr(self, self.pg1.sw_if_index, "10.10.10.11", 1))
+        self.assertTrue(find_nbr(self, self.pg1.sw_if_index, "2001:db8::11", 1))
+
+        items[0]["mac_address"] = MACAddress("02:00:00:00:00:33")
+        reply = self.vapi.ip_neighbor_add_del_batch(
+            is_add=True, n_neighbors=1, neighbors=items[:1]
+        )
+        self.assertEqual(reply.results[0].retval, 0)
+
+        reply = self.vapi.ip_neighbor_add_del_batch(
+            is_add=False, n_neighbors=len(items), neighbors=items
+        )
+        self.assertEqual(reply.n_results, 2)
+        self.assertFalse(find_nbr(self, self.pg1.sw_if_index, "10.10.10.11", 1))
+        self.assertFalse(find_nbr(self, self.pg1.sw_if_index, "2001:db8::11", 1))
+
+        valid_item = {
+            "sw_if_index": self.pg1.sw_if_index,
+            "flags": VppEnum.vl_api_ip_neighbor_flags_t.IP_API_NEIGHBOR_FLAG_STATIC,
+            "mac_address": mac1,
+            "ip_address": "10.10.10.12",
+        }
+        invalid_item = dict(valid_item, sw_if_index=0xFFFFFFFF)
+        reply = self.vapi.ip_neighbor_add_del_batch(
+            is_add=True, n_neighbors=2, neighbors=[invalid_item, valid_item]
+        )
+        self.assertNotEqual(reply.retval, 0)
+        self.assertEqual(reply.retval, reply.results[0].retval)
+        self.assertNotEqual(reply.results[0].retval, 0)
+        self.assertEqual(reply.results[1].retval, 0)
+        self.assertTrue(find_nbr(self, self.pg1.sw_if_index, "10.10.10.12", 1))
+
+        reply = self.vapi.ip_neighbor_add_del_batch(
+            is_add=False, n_neighbors=1, neighbors=[valid_item]
+        )
+        self.assertEqual(reply.retval, 0)
+
+        reply = self.vapi.ip_neighbor_add_del_batch(
+            is_add=True, n_neighbors=0, neighbors=[]
+        )
+        self.assertNotEqual(reply.retval, 0)
+        self.assertEqual(reply.n_results, 0)
+
+        reply = self.vapi.ip_neighbor_add_del_batch(
+            is_add=True, n_neighbors=1000, neighbors=[valid_item] * 1000
+        )
+        self.assertEqual(reply.n_results, 1000)
+
+        reply = self.vapi.ip_neighbor_add_del_batch(
+            is_add=False, n_neighbors=1000, neighbors=[valid_item] * 1000
+        )
+        self.assertEqual(reply.n_results, 1000)
+
+        reply = self.vapi.ip_neighbor_add_del_batch(
+            is_add=True, n_neighbors=1001, neighbors=[valid_item] * 1001
+        )
+        self.assertNotEqual(reply.retval, 0)
+        self.assertEqual(reply.n_results, 0)
+
     def verify_arp_req(self, rx, smac, sip, dip, etype=0x0806):
         ether = rx[Ether]
         self.assertEqual(ether.dst, "ff:ff:ff:ff:ff:ff")

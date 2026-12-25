@@ -198,22 +198,23 @@ ip_neighbor_flags_decode (vl_api_ip_neighbor_flags_t v)
   return (f);
 }
 
-static void
-vl_api_ip_neighbor_add_del_t_handler (vl_api_ip_neighbor_add_del_t * mp,
-				      vlib_main_t * vm)
+static int
+ip_neighbor_add_del_one (bool is_add,
+                         const vl_api_ip_neighbor_t *neighbor,
+                         u32 *stats_index)
 {
-  vl_api_ip_neighbor_add_del_reply_t *rmp;
   ip_neighbor_flags_t flags;
-  u32 stats_index = ~0;
   ip_address_t ip = ip_address_initializer;
   mac_address_t mac;
   int rv;
 
-  VALIDATE_SW_IF_INDEX ((&mp->neighbor));
+  *stats_index = ~0;
+  if (!vnet_sw_if_index_is_api_valid (ntohl (neighbor->sw_if_index)))
+    return VNET_API_ERROR_INVALID_SW_IF_INDEX;
 
-  flags = ip_neighbor_flags_decode (mp->neighbor.flags);
-  ip_address_decode2 (&mp->neighbor.ip_address, &ip);
-  mac_address_decode (mp->neighbor.mac_address, &mac);
+  flags = ip_neighbor_flags_decode (neighbor->flags);
+  ip_address_decode2 (&neighbor->ip_address, &ip);
+  mac_address_decode (neighbor->mac_address, &mac);
 
   /* must be static or dynamic, default to dynamic */
   if (!(flags & IP_NEIGHBOR_FLAG_STATIC) &&
@@ -225,14 +226,23 @@ vl_api_ip_neighbor_add_del_t_handler (vl_api_ip_neighbor_add_del_t * mp,
    * The expectation is that the FIB will ensure that nothing bad
    * will come of adding bogus entries.
    */
-  if (mp->is_add)
-    rv = ip_neighbor_add (&ip, &mac,
-			  ntohl (mp->neighbor.sw_if_index),
-			  flags, &stats_index);
+  if (is_add)
+    rv = ip_neighbor_add (&ip, &mac, ntohl (neighbor->sw_if_index), flags,
+                          stats_index);
   else
-    rv = ip_neighbor_del (&ip, ntohl (mp->neighbor.sw_if_index));
+    rv = ip_neighbor_del (&ip, ntohl (neighbor->sw_if_index));
+  return rv;
+}
 
-  BAD_SW_IF_INDEX_LABEL;
+static void
+vl_api_ip_neighbor_add_del_t_handler (vl_api_ip_neighbor_add_del_t * mp,
+                                      vlib_main_t * vm)
+{
+  vl_api_ip_neighbor_add_del_reply_t *rmp;
+  u32 stats_index = ~0;
+  int rv;
+
+  rv = ip_neighbor_add_del_one (mp->is_add, &mp->neighbor, &stats_index);
 
   /* *INDENT-OFF* */
   REPLY_MACRO2 (VL_API_IP_NEIGHBOR_ADD_DEL_REPLY,
@@ -240,6 +250,46 @@ vl_api_ip_neighbor_add_del_t_handler (vl_api_ip_neighbor_add_del_t * mp,
     rmp->stats_index = htonl (stats_index);
   }));
   /* *INDENT-ON* */
+}
+
+static void
+vl_api_ip_neighbor_add_del_batch_t_handler (
+    vl_api_ip_neighbor_add_del_batch_t *mp)
+{
+  vl_api_ip_neighbor_add_del_batch_reply_t *rmp;
+  vl_api_ip_neighbor_batch_result_t *results = NULL;
+  u32 n = ntohl (mp->n_neighbors);
+  int rv = 0;
+
+  if (n == 0 || n > 1000)
+    {
+      rv = VNET_API_ERROR_INVALID_VALUE;
+      n = 0;
+    }
+  else
+    vec_validate (results, n - 1);
+
+  for (u32 i = 0; i < n; i++)
+    {
+      u32 stats_index = ~0;
+      int item_rv = ip_neighbor_add_del_one (
+          mp->is_add, &mp->neighbors[i], &stats_index);
+      if (item_rv != 0 && rv == 0)
+        rv = item_rv;
+      results[i].retval = htonl (item_rv);
+      results[i].stats_index = htonl (stats_index);
+    }
+
+  /* *INDENT-OFF* */
+  REPLY_MACRO3 (VL_API_IP_NEIGHBOR_ADD_DEL_BATCH_REPLY,
+                sizeof (*results) * n,
+  ({
+    rmp->n_results = htonl (n);
+    if (n)
+      clib_memcpy (rmp->results, results, sizeof (*results) * n);
+  }));
+  /* *INDENT-ON* */
+  vec_free (results);
 }
 
 static void
