@@ -557,6 +557,63 @@ ipoe_session_add_batch (
 }
 
 static int
+ipoe_session_renew_locked (u64 external_index, u64 generation,
+			   u32 lease_timeout, u64 lease_expiry)
+{
+  ipoe_main_t *im = &ipoe_main;
+  ipoe_session_t *session;
+  uword *p;
+  u32 session_index;
+
+  if (!external_index || !lease_timeout || !lease_expiry)
+    return IPOE_ERROR_INVALID_VALUE;
+
+  p = hash_get (im->session_by_index, (uword) external_index);
+  if (!p || pool_is_free_index (im->sessions, p[0]))
+    return IPOE_ERROR_NO_SUCH_ENTRY;
+
+  session_index = p[0];
+  session = pool_elt_at_index (im->sessions, session_index);
+  if (generation < session->generation)
+    return IPOE_ERROR_GENERATION_STALE;
+  if (generation == session->generation &&
+      lease_expiry == session->lease_expiry)
+    return IPOE_OK;
+
+  session->generation = generation;
+  session->lease_expiry = lease_expiry;
+  session->expires_at = vlib_time_now (im->vlib_main) + lease_timeout;
+  session->timer_generation++;
+  ipoe_timer_update (session_index, lease_timeout);
+  return IPOE_OK;
+}
+
+int
+ipoe_session_renew_batch (
+  const ipoe_session_renew_batch_entry_t *entries, u32 count,
+  ipoe_session_renew_batch_result_t *results)
+{
+  ipoe_main_t *im = &ipoe_main;
+  u32 i;
+
+  if (!entries || !results || !count ||
+      count > IPOE_SESSION_RENEW_BATCH_MAX)
+    return IPOE_ERROR_INVALID_VALUE;
+
+  vlib_worker_thread_barrier_sync (im->vlib_main);
+  for (i = 0; i < count; i++)
+    {
+      results[i].external_index = entries[i].external_index;
+      results[i].generation = entries[i].generation;
+      results[i].retval = ipoe_session_renew_locked (
+	entries[i].external_index, entries[i].generation,
+	entries[i].lease_timeout, entries[i].lease_expiry);
+    }
+  vlib_worker_thread_barrier_release (im->vlib_main);
+  return IPOE_OK;
+}
+
+static int
 ipoe_session_del_locked (u64 external_index, u64 generation)
 {
   ipoe_main_t *im = &ipoe_main;

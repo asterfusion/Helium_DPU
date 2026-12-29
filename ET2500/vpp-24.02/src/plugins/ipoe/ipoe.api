@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-option version = "1.7.0";
+option version = "1.8.0";
 
 import "vnet/interface_types.api";
 import "vnet/ip/ip_types.api";
@@ -170,6 +170,37 @@ define ipoe_session_del_batch_reply
   i32 retval;
   u32 count;
   vl_api_ipoe_session_del_batch_result_t results[count];
+};
+
+typedef ipoe_session_renew_batch_entry
+{
+  u64 index;
+  u64 generation;
+  u64 lease_expiry;
+  u32 lease_timeout_sec;
+};
+
+typedef ipoe_session_renew_batch_result
+{
+  u64 index;
+  u64 generation;
+  i32 retval;
+};
+
+define ipoe_session_renew_batch
+{
+  u32 client_index;
+  u32 context;
+  u32 count;
+  vl_api_ipoe_session_renew_batch_entry_t entries[count];
+};
+
+define ipoe_session_renew_batch_reply
+{
+  u32 context;
+  i32 retval;
+  u32 count;
+  vl_api_ipoe_session_renew_batch_result_t results[count];
 };
 
 typedef ipoe_session_snapshot_result
