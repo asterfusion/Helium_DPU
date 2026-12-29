@@ -485,6 +485,58 @@ vl_api_ipoe_session_quiesce_snapshot_batch_t_handler (
 }
 
 static void
+vl_api_ipoe_session_renew_batch_t_handler (
+  vl_api_ipoe_session_renew_batch_t *mp)
+{
+  vl_api_ipoe_session_renew_batch_reply_t *rmp;
+  ipoe_session_renew_batch_entry_t entries[IPOE_SESSION_RENEW_BATCH_MAX];
+  ipoe_session_renew_batch_result_t results[IPOE_SESSION_RENEW_BATCH_MAX];
+  vl_api_registration_t *reg;
+  u32 count = ntohl (mp->count);
+  u32 i;
+  int rv = IPOE_OK;
+
+  if (!count || count > IPOE_SESSION_RENEW_BATCH_MAX)
+    {
+      count = 0;
+      rv = IPOE_ERROR_INVALID_VALUE;
+    }
+  for (i = 0; i < count; i++)
+    {
+      entries[i].external_index =
+	clib_net_to_host_u64 (mp->entries[i].index);
+      entries[i].generation =
+	clib_net_to_host_u64 (mp->entries[i].generation);
+      entries[i].lease_expiry =
+	clib_net_to_host_u64 (mp->entries[i].lease_expiry);
+      entries[i].lease_timeout = ntohl (mp->entries[i].lease_timeout_sec);
+    }
+  if (rv == IPOE_OK)
+    rv = ipoe_session_renew_batch (entries, count, results);
+
+  reg = vl_api_client_index_to_registration (mp->client_index);
+  if (!reg)
+    return;
+  rmp = vl_msg_api_alloc (sizeof (*rmp) +
+			  count * sizeof (rmp->results[0]));
+  clib_memset (rmp, 0, sizeof (*rmp) + count * sizeof (rmp->results[0]));
+  rmp->_vl_msg_id = ntohs (
+    REPLY_MSG_ID_BASE + VL_API_IPOE_SESSION_RENEW_BATCH_REPLY);
+  rmp->context = mp->context;
+  rmp->retval = htonl (rv);
+  rmp->count = htonl (count);
+  for (i = 0; i < count; i++)
+    {
+      rmp->results[i].index =
+	clib_host_to_net_u64 (results[i].external_index);
+      rmp->results[i].generation =
+	clib_host_to_net_u64 (results[i].generation);
+      rmp->results[i].retval = htonl (results[i].retval);
+    }
+  vl_api_send_msg (reg, (u8 *) rmp);
+}
+
+static void
 vl_api_ipoe_session_del_batch_t_handler (
   vl_api_ipoe_session_del_batch_t *mp)
 {

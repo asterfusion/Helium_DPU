@@ -117,6 +117,7 @@ typedef struct
 
 #define IPOE_SESSION_ADD_BATCH_MAX 64
 #define IPOE_SESSION_DEL_BATCH_MAX 64
+#define IPOE_SESSION_RENEW_BATCH_MAX 64
 #define IPOE_IP6_BINDING_BATCH_MAX 64
 #define IPOE_SESSION_SNAPSHOT_BATCH_MAX 128
 
@@ -154,6 +155,16 @@ typedef struct
 } ipoe_session_snapshot_result_t;
 
 typedef ipoe_session_snapshot_result_t ipoe_session_del_batch_result_t;
+
+typedef struct
+{
+  u64 external_index;
+  u64 generation;
+  u64 lease_expiry;
+  u32 lease_timeout;
+} ipoe_session_renew_batch_entry_t;
+
+typedef ipoe_session_snapshot_result_t ipoe_session_renew_batch_result_t;
 
 typedef struct
 {
@@ -251,6 +262,9 @@ int ipoe_session_del (u64 external_index);
 int ipoe_session_del_batch (const u64 *external_indices,
 			    const u64 *generations, u32 count,
 			    ipoe_session_del_batch_result_t *results);
+int ipoe_session_renew_batch (
+  const ipoe_session_renew_batch_entry_t *entries, u32 count,
+  ipoe_session_renew_batch_result_t *results);
 int ipoe_session_set_state (u64 external_index, u64 generation,
 			    u8 admin_state);
 int ipoe_session_set_policer (u64 external_index, u32 upstream_index,
