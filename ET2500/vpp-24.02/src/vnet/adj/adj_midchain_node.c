@@ -114,6 +114,15 @@ adj_midchain_tx_inline (vlib_main_t * vm,
                                              adj3->rewrite_header.sw_if_index,
                                              1,
                                              vlib_buffer_length_in_chain (vm, b[3]));
+
+            if (dpo0->dpoi_type == DPO_INTERFACE_TX)
+              vnet_buffer (b[0])->sw_if_index[VLIB_TX] = dpo0->dpoi_index;
+            if (dpo1->dpoi_type == DPO_INTERFACE_TX)
+              vnet_buffer (b[1])->sw_if_index[VLIB_TX] = dpo1->dpoi_index;
+            if (dpo2->dpoi_type == DPO_INTERFACE_TX)
+              vnet_buffer (b[2])->sw_if_index[VLIB_TX] = dpo2->dpoi_index;
+            if (dpo3->dpoi_type == DPO_INTERFACE_TX)
+              vnet_buffer (b[3])->sw_if_index[VLIB_TX] = dpo3->dpoi_index;
         }
 
         if (PREDICT_FALSE(node->flags & VLIB_NODE_FLAG_TRACE))
@@ -169,6 +178,9 @@ adj_midchain_tx_inline (vlib_main_t * vm,
                                              adj0->rewrite_header.sw_if_index,
                                              1,
                                              vlib_buffer_length_in_chain (vm, b[0]));
+
+            if (dpo0->dpoi_type == DPO_INTERFACE_TX)
+              vnet_buffer (b[0])->sw_if_index[VLIB_TX] = dpo0->dpoi_index;
         }
 
         if (PREDICT_FALSE(b[0]->flags & VLIB_BUFFER_IS_TRACED))

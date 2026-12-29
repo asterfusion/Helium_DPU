@@ -324,6 +324,64 @@ class TestPPPoE(VppTestCase):
         # Delete a route that resolves the server's destination
         route_sever_dst.remove_vpp_config()
 
+    def tx_packet_delta(self, before, after, sw_if_index):
+        return sum(
+            after[t][sw_if_index]["packets"]
+            - before[t][sw_if_index]["packets"]
+            for t in range(len(after))
+        )
+
+    def test_PPPoE_Encap_Output_Feature_Counts(self):
+        """PPPoE counts once with an interface output feature"""
+        route = None
+        pppoe_if = None
+        try:
+            route = VppIpRoute(
+                self,
+                self.dst_ip,
+                32,
+                [VppRoutePath(self.pg1.remote_ip4, self.pg1.sw_if_index)],
+            ).add_vpp_config()
+
+            discovery = self.create_stream_pppoe_discovery(
+                self.pg0, self.pg1, self.pg0.remote_mac
+            )
+            self.pg0.add_stream(discovery)
+            self.pg_start()
+
+            lcp = self.create_stream_pppoe_lcp(
+                self.pg0, self.pg1, self.pg0.remote_mac, self.session_id
+            )
+            self.pg0.add_stream(lcp)
+            self.pg_start()
+
+            pppoe_if = VppPppoeInterface(
+                self, self.pg0.remote_ip4, self.pg0.remote_mac, self.session_id
+            )
+            pppoe_if.add_vpp_config()
+            pppoe_if.set_unnumbered(self.pg0.sw_if_index)
+
+            self.vapi.cli("set ct6 inside pg0")
+
+            packets = self.create_stream_ip4(
+                self.pg1, self.pg0, self.pg0.remote_ip4, self.dst_ip, 1
+            )
+            before = self.statistics.get_counter("/if/tx")
+            self.pg1.add_stream(packets)
+            self.pg_enable_capture(self.pg_interfaces)
+            self.pg_start()
+            after = self.statistics.get_counter("/if/tx")
+
+            self.assertEqual(
+                self.tx_packet_delta(before, after, pppoe_if.sw_if_index), 1
+            )
+        finally:
+            self.vapi.cli("set ct6 inside pg0 disable")
+            if pppoe_if is not None:
+                pppoe_if.remove_vpp_config()
+            if route is not None:
+                route.remove_vpp_config()
+
     def test_PPPoE_Add_Twice(self):
         """PPPoE Add Same Session Twice Test"""
 

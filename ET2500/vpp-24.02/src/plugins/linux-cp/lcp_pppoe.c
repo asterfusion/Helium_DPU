@@ -734,7 +734,7 @@ lcp_pppoe_hw_if_setup_dataplane (vnet_main_t *vnm, u32 sw_if_index)
 {
   lcp_pppoe_setup_new_if_features (sw_if_index);
   vnet_set_interface_l3_output_node (vnm->vlib_main, sw_if_index,
-				     (u8 *) "tunnel-output-no-count");
+				     (u8 *) "tunnel-output");
 }
 
 /* Register a new PPPoE hw/sw if using next_pppoe_dev_instance for naming.
