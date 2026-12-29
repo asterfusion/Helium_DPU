@@ -695,11 +695,9 @@ pppoe_decap_next_is_valid (pppoe_main_t * pem, u32 is_ip6,
 }
 #endif
 
-/* PPPoE sessions use only the IP CoPP arcs. */
-void
-lcp_pppoe_setup_new_if_features (u32 sw_if_index)
+static_always_inline void
+lcp_pppoe_clear_ip_not_enabled (u32 sw_if_index)
 {
-  lcp_copp_ip_features_set (sw_if_index, 1);
   vnet_feature_enable_disable ("ip4-unicast", "ip4-not-enabled",
 			       sw_if_index, 0, NULL, 0);
   vnet_feature_enable_disable ("ip4-multicast", "ip4-not-enabled",
@@ -708,6 +706,14 @@ lcp_pppoe_setup_new_if_features (u32 sw_if_index)
 			       sw_if_index, 0, NULL, 0);
   vnet_feature_enable_disable ("ip6-multicast", "ip6-not-enabled",
 			       sw_if_index, 0, NULL, 0);
+}
+
+/* PPPoE sessions use only the IP CoPP arcs. */
+void
+lcp_pppoe_setup_new_if_features (u32 sw_if_index)
+{
+  lcp_copp_ip_features_set (sw_if_index, 1);
+  lcp_pppoe_clear_ip_not_enabled (sw_if_index);
 }
 
 #define PPPOE_HW_IF_POOL_DEFAULT_BATCH 256
@@ -799,6 +805,7 @@ lcp_pppoe_session_acquire_hw_if (pppoe_session_t *t, u32 *hw_if_index_out,
       hi->hw_instance = hi->dev_instance;
       sw_if_index = hi->sw_if_index;
       lcp_pppoe_session_zero_counters (vnm, sw_if_index);
+      lcp_pppoe_clear_ip_not_enabled (sw_if_index);
       if (is_recycled_out)
 	*is_recycled_out = 1;
     }
