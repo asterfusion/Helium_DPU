@@ -1915,8 +1915,10 @@ hqos_hw_interface_add_del (vnet_main_t * vnm, u32 hw_if_index, u32 is_add)
         /* Register hardware TX with postprocess and fused scheduler. */
         hw = vnet_get_hw_interface(vnm, hw_if_index);
 
-        char *tx_node_name = (char *)format(0, "%v-tx", hw->name);
-        tx_node = vlib_get_node_by_name(vnm->vlib_main, (u8 *)tx_node_name);
+        u8 *tx_node_name = format(0, "%v-tx", hw->name);
+        vec_add1(tx_node_name, 0);
+        tx_node = vlib_get_node_by_name(vnm->vlib_main, tx_node_name);
+        vec_free(tx_node_name);
 
         if (tx_node != NULL)
         {
