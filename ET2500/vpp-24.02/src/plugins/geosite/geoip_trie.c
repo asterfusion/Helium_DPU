@@ -132,6 +132,7 @@ geoip_db_t *geoip_db_load(const char *filename) {
 
     geoip_db_t *db = clib_mem_alloc(sizeof(geoip_db_t));
     memset(db, 0, sizeof(*db));
+    db->file_mtime = st.st_mtime;
     db->country_code_index_by_str = hash_create_string(0, sizeof(uword));
 
     for (size_t i = 0; i < list->n_entry; i++) {
@@ -204,4 +205,3 @@ u32 *geoip_lookup_v6(geoip_db_t *db, const ip6_address_t *a) {
     }
     return best;
 }
-

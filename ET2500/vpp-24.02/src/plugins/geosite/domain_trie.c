@@ -176,6 +176,7 @@ int load_geosite_dat(const char *filename, domain_trie_t *domain_trie)
     }
 
     domain_trie_init(domain_trie);
+    domain_trie->file_mtime = st.st_mtime;
 
     for (size_t i = 0; i < geo_list->n_entry; i++)
     {
@@ -234,4 +235,3 @@ void domain_trie_free(domain_trie_t *trie) {
         hash_free(trie->country_code_index_by_str);
     clib_mem_free(trie);
 }
-
