@@ -2722,10 +2722,12 @@ lcp_pppoe_packet_header (vlib_buffer_t *b, ethernet_header_t **ethernet,
 }
 
 static_always_inline void
-lcp_pppoe_rx_key_carrier (vlib_buffer_t *b, u16 single_vlan_id,
-			  u32 *key_sw_if_index, u16 *key_vlan_id)
+lcp_pppoe_rx_key_carrier (vnet_main_t *vnm, vlib_buffer_t *b,
+			  u16 single_vlan_id, u32 *key_sw_if_index,
+			  u16 *key_vlan_id)
 {
   u32 rx_sw_if_index = vnet_buffer (b)->sw_if_index[VLIB_RX];
+  vnet_sw_interface_t *rx_si;
 
   if (qinq_buffer_matches_rx (b))
     {
@@ -2734,7 +2736,11 @@ lcp_pppoe_rx_key_carrier (vlib_buffer_t *b, u16 single_vlan_id,
       return;
     }
 
-  if (bond_get_bond_if_by_sw_if_index (rx_sw_if_index))
+  rx_si = vnet_get_sw_interface (vnm, rx_sw_if_index);
+  if (rx_si && rx_si->type == VNET_SW_INTERFACE_TYPE_SUB &&
+      bond_get_bond_if_by_sw_if_index (rx_si->sup_sw_if_index))
+    *key_sw_if_index = rx_si->sup_sw_if_index;
+  else if (bond_get_bond_if_by_sw_if_index (rx_sw_if_index))
     *key_sw_if_index = rx_sw_if_index;
   else if ((b->flags & VLIB_BUFFER_NOT_PHY_INTF) &&
       vnet_buffer2 (b)->l2_rx_sw_if_index != ~0)
@@ -2822,7 +2828,7 @@ VLIB_NODE_FN (pppoe_input_node) (vlib_main_t * vm,
               goto trace00;
             }
 
-          lcp_pppoe_rx_key_carrier (b0, single_vlan_id, &sw_if_index,
+          lcp_pppoe_rx_key_carrier (vnm, b0, single_vlan_id, &sw_if_index,
 				    &lookup_vlan_id);
           qinq_trace = qinq_subport_get_by_sw_if_index (
             vnet_buffer (b0)->sw_if_index[VLIB_RX]);
