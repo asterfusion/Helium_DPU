@@ -42,6 +42,7 @@ cn10k_ipsec_inbound_finalize_last_inst (vlib_main_t *vm,
   work.source = CNXK_SCHED_WORK_SOURCE_VWORK_CRYPTO_DEC;
   /* Add modified tag */
   inst->w2.s.tag = work.tag;
+  //inst->w2.s.tt = CNXK_SCHED_TAG_ATOMIC;
   inst->w2.s.tt = CNXK_SCHED_TAG_ORDERED;
   inst->w2.s.grp =
     cnxk_sched_grp_app_map_to_actual (vm->thread_index, vm->thread_index);
@@ -462,7 +463,7 @@ cn10k_ipsec_enqueue_inbound (vlib_main_t *vm, vlib_node_runtime_t *node,
 			     cnxk_per_thread_data_t *ptd, const u32 flags)
 {
   u32 sa0_index, sa1_index, current_sa0_index = ~0, current_sa1_index = ~0;
-  u32 n_left = f->n_vectors, n_prep = 0, n_dec = 0, count;
+  u32 n_left = f->n_vectors, n_prep = 0, count, n_submitted = 0;
   struct cpt_inst_s *inst = (struct cpt_inst_s *) ptd->hw_inst;
   struct roc_cpt_lmtline *lmtline = &crypto_queue->lmtline;
   cn10k_ipsec_session_t *sess0 = NULL, *sess1 = NULL;
@@ -471,7 +472,6 @@ cn10k_ipsec_enqueue_inbound (vlib_main_t *vm, vlib_node_runtime_t *node,
   cnxk_ipsec_main_t *im = CNXK_IPSEC_GET_MAIN ();
   uint64_t lmt_base = lmtline->lmt_base, lmt_arg;
   cnxk_crypto_dev_t *crypto_dev = ptd->user_ptr;
-  cnxk_sched_vec_header_t *vec_header = NULL;
   u32 *from = vlib_frame_vector_args (f);
   vlib_buffer_t **b = ptd->buffers, *buf;
   uint64_t ioaddr = lmtline->io_addr;
@@ -479,16 +479,6 @@ cn10k_ipsec_enqueue_inbound (vlib_main_t *vm, vlib_node_runtime_t *node,
   u8 *data0, *data1;
   u32 buffer_index;
   u16 n_noop = 0;
-
-  if (PREDICT_FALSE (cnxk_ipsec_sched_frame_alloc (
-		       vm, crypto_dev, crypto_queue, &vec_header) < 0))
-  {
-    goto free_all_pkts;
-  }
-
-  vec_header->user_ptr = crypto_queue;
-  vec_header->next_node = ptd->next1[0];
-  vec_header->drop_next_node = onp_ptd_ipsec (ptd)->post_drop_next_node;
 
   ROC_LMT_CPT_BASE_ID_GET (lmt_base, core_lmt_id);
 
@@ -587,11 +577,6 @@ cn10k_ipsec_enqueue_inbound (vlib_main_t *vm, vlib_node_runtime_t *node,
       n_prep++;
     }
 
-  vec_header->buffer_pool_index = ptd->buffers[0]->buffer_pool_index;
-
-  cn10k_ipsec_inbound_finalize_last_inst (vm, sess0, --inst, vec_header,
-					  flags);
-
   if (current_sa0_pkts)
     vlib_increment_combined_counter (&ipsec_sa_counters, vm->thread_index,
 				     current_sa0_index, current_sa0_pkts,
@@ -602,91 +587,102 @@ cn10k_ipsec_enqueue_inbound (vlib_main_t *vm, vlib_node_runtime_t *node,
 				     current_sa1_index, current_sa1_pkts,
 				     current_sa1_bytes);
 
-  /* Prepare for next iteration */
+  /* Prepare for submission */
   ASSERT (n_prep == f->n_vectors);
   n_left = n_prep;
   b = ptd->buffers;
+  inst = (struct cpt_inst_s *) ptd->hw_inst;
 
+  /*
+   * Submit in batches of at most CN10K_MAX_LMT_SZ instructions.  Each
+   * batch gets its own sched vector header and goes out with a single
+   * LMTST, so one qord group maps to exactly one SSO completion
+   * delivery and one vec header.  With the previous whole-frame
+   * aggregation the group could close on a different batch's tail (or
+   * never close when one instruction was dropped on a full queue),
+   * which leaked every buffer of the frame.  A batch is therefore
+   * either submitted whole or dropped whole.
+   */
   while (n_left > 0)
     {
-      buffer_index = vlib_get_buffer_index (vm, b[0]);
-      vec_header->buffer_indices[n_dec] = buffer_index;
-      n_left--;
-      n_dec++;
-      b++;
-    }
+      u32 n_sub = n_left > CN10K_MAX_LMT_SZ ? CN10K_MAX_LMT_SZ : n_left;
+      cnxk_sched_vec_header_t *vec_header = NULL;
 
-  vec_header->frame_size = n_dec;
+      if (PREDICT_FALSE (cnxk_ipsec_sched_frame_alloc (
+			   vm, crypto_dev, crypto_queue, &vec_header) < 0))
+	goto drop_remaining;
 
-  /* Collect submitted packets statistics */
-  ptd->out_npkts = n_dec;
+      if (PREDICT_FALSE (cnxk_cpt_lf_queue_busy (lmtline, n_sub)))
+	{
+	  cnxk_ipsec_sched_frame_free (crypto_dev, crypto_queue, vec_header);
+	  goto drop_remaining;
+	}
 
-  inst = (struct cpt_inst_s *) ptd->hw_inst;
-  n_left = n_prep;
+      vec_header->user_ptr = crypto_queue;
+      vec_header->next_node = ptd->next1[0];
+      vec_header->drop_next_node = onp_ptd_ipsec (ptd)->post_drop_next_node;
+      vec_header->buffer_pool_index = b[0]->buffer_pool_index;
 
-  while (n_left > CN10K_MAX_LMT_SZ)
-    {
+      for (count = 0; count < n_sub; count++)
+	{
+	  buffer_index = vlib_get_buffer_index (vm, b[count]);
+	  vec_header->buffer_indices[count] = buffer_index;
+	}
 
-      /*
-       * Add a memory barrier so that LMTLINEs from the previous iteration
-       * can be reused for a subsequent transfer.
-       */
-      cnxk_wmb ();
+      vec_header->frame_size = n_sub;
 
-      lmt_arg = ROC_CN10K_CPT_LMT_ARG | (uint64_t) core_lmt_id;
+      cn10k_ipsec_inbound_finalize_last_inst (vm, sess0, inst + (n_sub - 1),
+					      vec_header, flags);
 
-      for (int i = 0; i < CN10K_MAX_LMT_SZ; i++)
-      {
-          roc_lmt_mov_seg ((void *) lmt_line[i], inst + i, CPT_LMT_SIZE_COPY);
-      }
-
-      /* Set number of LMTSTs, excluding the first */
-      lmt_arg |= (CN10K_MAX_LMT_SZ - 1) << 12;
-
-      roc_lmt_submit_steorl (lmt_arg, ioaddr);
-
-      inst += CN10K_MAX_LMT_SZ;
-      n_left -= CN10K_MAX_LMT_SZ;
-    }
-
-  if (n_left > 0)
-    {
-      /*
-       * Add a memory barrier so that LMTLINEs from the previous iteration
-       * can be reused for a subsequent transfer.
-       */
+      /* Deplete by n_sub */
+      cnxk_pktpool_update_deplete_count (vm, ptd, n_sub,
+					 vec_header->buffer_pool_index);
 
       cnxk_wmb ();
 
       lmt_arg = ROC_CN10K_CPT_LMT_ARG | (uint64_t) core_lmt_id;
 
-      for (count = 0; count < n_left; count++)
+      for (count = 0; count < n_sub; count++)
 	{
 	  roc_lmt_mov_seg ((void *) lmt_line[count], inst + count,
 			   CPT_LMT_SIZE_COPY);
 	}
 
       /* Set number of LMTSTs, excluding the first */
-      lmt_arg |= (n_left - 1) << 12;
+      lmt_arg |= (n_sub - 1) << 12;
 
       roc_lmt_submit_steorl (lmt_arg, ioaddr);
+
+      n_submitted += n_sub;
+      n_left -= n_sub;
+      b += n_sub;
+      inst += n_sub;
+
+      /* At least one frame submitted */
+      ptd->out_user_nstats = 1;
     }
 
-  /* Deplete by n_dec */
-  cnxk_pktpool_update_deplete_count (vm, ptd, n_dec,
-				     vec_header->buffer_pool_index);
-
-  ptd->out_user_nstats = 1;
+  /* Collect submitted packets statistics */
+  ptd->out_npkts = n_submitted;
 
   return 0;
 
-free_all_pkts:
-  for (n_noop = 0; n_noop < f->n_vectors; n_noop++)
+drop_remaining:
+  /*
+   * Drop everything that has not been submitted yet.  Batches that
+   * were already submitted still complete through the sched input
+   * node; only the remainder is dropped here so that every buffer
+   * stays accounted for.
+   */
+  ptd->out_npkts = n_submitted;
+  while (n_submitted < f->n_vectors)
     {
       ptd->next2[n_noop] = ONP_ESP_DECRYPT_NEXT_DROP;
-      buf = vlib_get_buffer (vm, from[n_noop]);
+      buf = vlib_get_buffer (vm, from[n_submitted]);
       buf->error = node->errors[ONP_ESP_DECRYPT_ERROR_FRAME_ALLOC];
-      ptd->second_buffer_indices[n_noop] = from[n_noop];
+      ptd->second_buffer_indices[n_noop] = from[n_submitted];
+      n_noop++;
+      n_submitted++;
     }
   return n_noop;
 }

@@ -127,6 +127,21 @@ onp_sched_input_inline (vlib_main_t *vm, vlib_node_runtime_t *node,
     case CNXK_SCHED_WORK_SOURCE_VWORK_CRYPTO_ENC:
     case CNXK_SCHED_WORK_SOURCE_VWORK_CRYPTO_DEC:
       send_packet_to_post_crypto (vm, node, ptd, &work, n_rx_packets, n_trace);
+      /*
+       * Release the SSO work now: it is fully processed (results
+       * consumed, buffers enqueued to the next node).  If we kept it
+       * attached to the HWS while this core continues walking the
+       * graph, the ipsec TX path's head-wait (cn10k_sched_lock_wait in
+       * pktio_fp_tx_cn10k.h) would spin on every core holding the same
+       * ORDERED tag that is not the in-order head.  Those cores never
+       * return to get_work, so their works never complete, the head
+       * never advances, and all TX-holding workers deadlock (observed
+       * as all workers stuck in <port>-tx until the barrier watchdog
+       * aborts).  Releasing here leaves the HWS empty before the graph
+       * walk reaches TX, so the head-wait never blocks, while ORDERED
+       * keeps cross-core consumption parallel.
+       */
+      cnxk_sched_tag_release (vm);
       return n_rx_packets;
 
     default:

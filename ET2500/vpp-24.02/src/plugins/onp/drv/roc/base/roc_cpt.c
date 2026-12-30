@@ -1084,6 +1084,7 @@ roc_cpt_iq_disable(struct roc_cpt_lf *lf)
 
 	/* Wait for instruction queue to become empty */
 	cnt = 0;
+	timeout = 200;
 	do {
 		lf_inprog.u = plt_read64(lf->rbase + CPT_LF_INPROG);
 		if (lf_inprog.s.grb_partial)
@@ -1091,9 +1092,13 @@ roc_cpt_iq_disable(struct roc_cpt_lf *lf)
 		else
 			cnt++;
 		grp_ptr.u = plt_read64(lf->rbase + CPT_LF_Q_GRP_PTR);
+		if (timeout-- < 0)
+			break;
+		plt_delay_ms(10);
 	} while ((cnt < 10) && (grp_ptr.s.nq_ptr != grp_ptr.s.dq_ptr));
 
 	cnt = 0;
+	timeout = 1000;
 	do {
 		lf_inprog.u = plt_read64(lf->rbase + CPT_LF_INPROG);
 		if ((lf_inprog.s.inflight == 0) && (lf_inprog.s.gwb_cnt < 40) &&
@@ -1101,7 +1106,24 @@ roc_cpt_iq_disable(struct roc_cpt_lf *lf)
 			cnt++;
 		else
 			cnt = 0;
+		if (timeout-- < 0)
+			break;
+		plt_delay_ms(10);
 	} while (cnt < 10);
+
+	/*
+	 * The LF never quiesced: leftover instructions from a previous
+	 * run are permanently stuck in the queue (a dropped instruction
+	 * leaves its qord group open, or a wedged engine never completes),
+	 * and waiting longer cannot fix it.  Reset the queue so that LF
+	 * re-init can proceed instead of hanging the caller forever; this
+	 * is the same recovery roc_cpt_ctx_write() uses.
+	 */
+	if (cnt < 10) {
+		plt_err("CPT LF %d did not quiesce, resetting instruction queue",
+			lf->lf_id);
+		roc_cpt_iq_reset(lf);
+	}
 }
 
 void
