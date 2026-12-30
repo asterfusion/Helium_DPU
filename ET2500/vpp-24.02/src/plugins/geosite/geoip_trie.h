@@ -8,6 +8,7 @@
 #include <vppinfra/vec.h>
 #include <vnet/ip/ip4_packet.h>
 #include <vnet/ip/ip6_packet.h>
+#include <time.h>
 
 // Patricia Trie node for IPv4
 typedef struct geoip_pt_node4_t {
@@ -29,6 +30,7 @@ typedef struct geoip_db_t {
     //stats
     u32 ipv4_counts;
     u32 ipv6_counts;
+    time_t file_mtime;
 } geoip_db_t;
 
 extern geoip_db_t *geoip_db_load(const char *filename);

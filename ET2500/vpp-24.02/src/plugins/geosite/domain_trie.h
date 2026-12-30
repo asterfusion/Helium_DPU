@@ -23,6 +23,7 @@
 #include <vppinfra/pool.h>
 #include <vppinfra/vec.h>
 #include <vppinfra/lock.h>
+#include <time.h>
 
 typedef struct {
     uword *children;           // hash map: label -> child index
@@ -37,6 +38,7 @@ typedef struct {
     uword *country_code_index_by_str;    // hash table: cc string -> index
     //stats
     u32 domain_counts;
+    time_t file_mtime;
 } domain_trie_t;
 
 void domain_trie_init(domain_trie_t *trie);

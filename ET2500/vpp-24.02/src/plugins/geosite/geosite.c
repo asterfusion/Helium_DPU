@@ -23,6 +23,7 @@
 #include <vlibmemory/api.h>
 #include <vpp/app/version.h>
 #include <stdbool.h>
+#include <time.h>
 
 //#include <vlib/unix/unix.h>
 
@@ -647,6 +648,8 @@ show_geosite_stats_command_fn(vlib_main_t *vm,
 
     u32 cc_total = pool_elts(gmp->domain_trie->country_codes);
     u32 domain_total = gmp->domain_trie->domain_counts;
+    struct tm update_time;
+    char update_time_text[32];
 
     vlib_cli_output(vm, "Geosite Statistics:");
     if(geosite_load_default){
@@ -656,6 +659,12 @@ show_geosite_stats_command_fn(vlib_main_t *vm,
     }
     vlib_cli_output(vm, "  Total Country Codes: %u", cc_total);
     vlib_cli_output(vm, "  Total Domain Rules : %u", domain_total);
+    if (gmtime_r(&gmp->domain_trie->file_mtime, &update_time) != NULL &&
+        strftime(update_time_text, sizeof(update_time_text),
+                 "%Y-%m-%d %H:%M:%S UTC", &update_time) != 0)
+        vlib_cli_output(vm, "  Last Update Time   : %s", update_time_text);
+    else
+        vlib_cli_output(vm, "  Last Update Time   : unknown");
 
     if (show_details)
     {
@@ -948,6 +957,8 @@ show_geoip_stats_command_fn(vlib_main_t *vm,
     u32 cc_total = pool_elts(gmp->geoip_trie->country_codes);
     u32 ipv4_total = gmp->geoip_trie->ipv4_counts;
     u32 ipv6_total = gmp->geoip_trie->ipv6_counts;
+    struct tm update_time;
+    char update_time_text[32];
 
     vlib_cli_output(vm, "Geoip Statistics:");
     if(geoip_load_default){
@@ -958,6 +969,12 @@ show_geoip_stats_command_fn(vlib_main_t *vm,
     vlib_cli_output(vm, "  Total Country Codes: %u", cc_total);
     vlib_cli_output(vm, "  Total IPv4 counts: %u", ipv4_total);
     vlib_cli_output(vm, "  Total IPv6 counts: %u", ipv6_total);
+    if (gmtime_r(&gmp->geoip_trie->file_mtime, &update_time) != NULL &&
+        strftime(update_time_text, sizeof(update_time_text),
+                 "%Y-%m-%d %H:%M:%S UTC", &update_time) != 0)
+        vlib_cli_output(vm, "  Last Update Time   : %s", update_time_text);
+    else
+        vlib_cli_output(vm, "  Last Update Time   : unknown");
 
     if (show_details)
     {
