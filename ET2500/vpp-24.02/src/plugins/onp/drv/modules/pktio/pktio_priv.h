@@ -178,6 +178,11 @@ typedef struct
   /* secondary_addrs pool */
   cnxk_pktio_second_mac_t *second_mac_entries;
 #endif
+#define CNXK_PKTIO_PTP_VF_FLOW_MAX 5
+  /* Target-VF PTP MCAM flows (EtherType 0x88f7, IPv4 and IPv6 UDP 319/320) */
+  struct roc_npc_flow *ptp_vf_flows[CNXK_PKTIO_PTP_VF_FLOW_MAX];
+  u16 ptp_vf_id;
+  u8 ptp_vf_flows_installed;
   u8 is_inline;
   u8 pktio_index;
   u8 is_used;
@@ -439,6 +444,8 @@ u32 cnxk_pktio_flow_dump (vlib_main_t *vm, cnxk_pktio_t *dev);
 i32 cnxk_pktio_flow_update (vnet_main_t *vnm, vnet_flow_dev_op_t op,
 			    cnxk_pktio_t *dev, vnet_flow_t *flow,
 			    uword *private_data);
+i32 cnxk_pktio_ptp_vf_flow_set (vlib_main_t *vm, cnxk_pktio_t *dev, u16 vf_id,
+				bool is_add);
 int cn10k_pool_inl_meta_pool_cb (uint64_t *aura_handle, uintptr_t *mpool,
 				 uint32_t buf_sz, uint32_t nb_bufs,
 				 bool destroy, const char *mempool_name);

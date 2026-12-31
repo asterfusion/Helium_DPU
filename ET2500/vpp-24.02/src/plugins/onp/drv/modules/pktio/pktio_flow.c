@@ -617,6 +617,132 @@ cnxk_pktio_flow_dump (vlib_main_t *vm, cnxk_pktio_t *dev)
   return 0;
 }
 
+static void
+cnxk_pktio_ptp_vf_flow_del_all (cnxk_pktio_t *dev)
+{
+  struct roc_npc *npc = &dev->npc;
+  int i, rv;
+
+  for (i = 0; i < CNXK_PKTIO_PTP_VF_FLOW_MAX; i++)
+    {
+      if (!dev->ptp_vf_flows[i])
+	continue;
+
+      rv = roc_npc_flow_destroy (npc, dev->ptp_vf_flows[i]);
+      if (rv)
+	cnxk_pktio_warn ("roc_npc_flow_destroy ptp_vf_flows[%d] failed: '%s'",
+			 i, roc_error_msg_get (rv));
+      dev->ptp_vf_flows[i] = NULL;
+    }
+
+  dev->ptp_vf_flows_installed = 0;
+  dev->ptp_vf_id = 0;
+}
+
+static struct roc_npc_flow *
+cnxk_pktio_ptp_vf_flow_create_one (cnxk_pktio_t *dev, u16 vf_id,
+				   struct roc_npc_item_info *item_info)
+{
+  struct roc_npc_action_vf vf_action = { 0 };
+  struct roc_npc_action actions[3] = { 0 };
+  struct roc_npc_attr attr = { 0 };
+  struct roc_npc *npc = &dev->npc;
+  struct roc_npc_flow *npc_flow;
+  int rv = 0;
+
+  attr.priority = 0;
+  attr.ingress = 1;
+
+  vf_action.id = vf_id;
+  actions[0].type = ROC_NPC_ACTION_TYPE_VF;
+  actions[0].conf = &vf_action;
+  actions[1].type = ROC_NPC_ACTION_TYPE_COUNT;
+  actions[2].type = ROC_NPC_ACTION_TYPE_END;
+
+  npc_flow =
+    roc_npc_flow_create (npc, &attr, item_info, actions, npc->pf_func, &rv);
+  if (rv || !npc_flow)
+    {
+      cnxk_pktio_err ("PTP VF flow create (vf_id=%u) failed with '%s'", vf_id,
+		      roc_error_msg_get (rv));
+      return NULL;
+    }
+
+  if (npc_flow->ctr_id != NPC_COUNTER_NONE)
+    roc_npc_mcam_clear_counter (npc, npc_flow->ctr_id);
+
+  return npc_flow;
+}
+
+i32
+cnxk_pktio_ptp_vf_flow_set (vlib_main_t *vm, cnxk_pktio_t *dev, u16 vf_id,
+			    bool is_add)
+{
+  struct roc_npc_item_info l2_items[2] = { 0 };
+  struct roc_npc_item_info udp_items[3] = { 0 };
+  ethernet_header_t eth_spec = { 0 }, eth_mask = { 0 };
+  ip4_header_t ip4_spec = { 0 }, ip4_mask = { 0 };
+  udp_header_t udp_spec = { 0 }, udp_mask = { 0 };
+
+  if (!is_add)
+    {
+      cnxk_pktio_ptp_vf_flow_del_all (dev);
+      return 0;
+    }
+
+  if (dev->ptp_vf_flows_installed)
+    {
+      if (dev->ptp_vf_id == vf_id)
+	return 0;
+      cnxk_pktio_ptp_vf_flow_del_all (dev);
+    }
+
+  /* Rule 0: L2 PTP EtherType 0x88f7 -> target VF */
+  eth_spec.type = clib_host_to_net_u16 (0x88f7);
+  eth_mask.type = clib_host_to_net_u16 (0xFFFF);
+  l2_items[0].type = ROC_NPC_ITEM_TYPE_ETH;
+  l2_items[0].spec = &eth_spec;
+  l2_items[0].mask = &eth_mask;
+  l2_items[0].size = sizeof (ethernet_header_t);
+  l2_items[1].type = ROC_NPC_ITEM_TYPE_END;
+
+  dev->ptp_vf_flows[0] =
+    cnxk_pktio_ptp_vf_flow_create_one (dev, vf_id, l2_items);
+  if (!dev->ptp_vf_flows[0])
+    goto fail;
+
+  /* Rules 1..4 match each IP family and UDP destination independently. */
+  struct roc_npc_flow_item_ipv6 ip6_spec = { 0 }, ip6_mask = { 0 };
+  udp_mask.dst_port = clib_host_to_net_u16 (0xFFFF);
+  udp_items[1].type = ROC_NPC_ITEM_TYPE_UDP;
+  udp_items[1].spec = &udp_spec;
+  udp_items[1].mask = &udp_mask;
+  udp_items[1].size = sizeof (udp_header_t);
+  udp_items[2].type = ROC_NPC_ITEM_TYPE_END;
+
+  for (int i = 1; i < CNXK_PKTIO_PTP_VF_FLOW_MAX; i++)
+    {
+      int v6 = i > 2;
+      udp_items[0].type = v6 ? ROC_NPC_ITEM_TYPE_IPV6 : ROC_NPC_ITEM_TYPE_IPV4;
+      udp_items[0].spec = v6 ? (void *) &ip6_spec : (void *) &ip4_spec;
+      udp_items[0].mask = v6 ? (void *) &ip6_mask : (void *) &ip4_mask;
+      udp_items[0].size = v6 ? sizeof (ip6_spec.hdr) : sizeof (ip4_spec);
+      udp_spec.dst_port = clib_host_to_net_u16 ((i & 1) ? 319 : 320);
+      dev->ptp_vf_flows[i] =
+        cnxk_pktio_ptp_vf_flow_create_one (dev, vf_id, udp_items);
+      if (!dev->ptp_vf_flows[i])
+        goto fail;
+    }
+
+  dev->ptp_vf_id = vf_id;
+  dev->ptp_vf_flows_installed = 1;
+  return 0;
+
+fail:
+  cnxk_pktio_ptp_vf_flow_del_all (dev);
+  return CNXK_UNSUPPORTED_OPERATION;
+}
+
 /*
  * fd.io coding-style-patch-verification: ON
  *

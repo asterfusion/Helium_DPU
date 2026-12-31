@@ -108,6 +108,8 @@ pf_af_sync_msg(struct dev *dev, struct mbox_msghdr **rsp)
 /* PF will send the messages to AF and wait for responses and forward the
  * responses to VF.
  */
+static void process_msgs_up(struct dev *dev, struct mbox *mbox);
+
 static int
 af_pf_wait_msg(struct dev *dev, uint16_t vf, int num_msg)
 {
@@ -115,6 +117,8 @@ af_pf_wait_msg(struct dev *dev, uint16_t vf, int num_msg)
 	struct mbox *mbox = dev->mbox;
 	struct mbox_dev *mdev = &mbox->dev[0];
 	volatile uint64_t int_status;
+	uint64_t mbox_data;
+	bool got_down = false;
 	struct mbox_hdr *req_hdr;
 	struct mbox_msghdr *msg;
 	struct mbox_msghdr *rsp;
@@ -128,7 +132,7 @@ af_pf_wait_msg(struct dev *dev, uint16_t vf, int num_msg)
 	/* Send message to AF */
 	mbox_msg_send(mbox, 0);
 
-	/* Wait for AF response */
+	/* Wait for AF DOWN response; handle any interleaved AF UP messages */
 	do {
 		plt_delay_ms(sleep);
 		timeout++;
@@ -138,13 +142,29 @@ af_pf_wait_msg(struct dev *dev, uint16_t vf, int num_msg)
 			break;
 		}
 		int_status = plt_read64(dev->bar2 + RVU_PF_INT);
-	} while ((int_status & 0x1) != 0x1);
+		if ((int_status & 0x1) != 0x1)
+			continue;
 
-	/* Clear */
-	plt_write64(~0ull, dev->bar2 + RVU_PF_INT);
+		plt_write64(int_status, dev->bar2 + RVU_PF_INT);
+		mbox_data = plt_read64(dev->bar2 + RVU_PF_PFAF_MBOX0);
+		if (mbox_data & MBOX_UP_MSG) {
+			mbox_data &= ~MBOX_UP_MSG;
+			plt_write64(mbox_data, dev->bar2 + RVU_PF_PFAF_MBOX0);
+			process_msgs_up(dev, &dev->mbox_up);
+		}
+		if (mbox_data & MBOX_DOWN_MSG) {
+			mbox_data &= ~MBOX_DOWN_MSG;
+			plt_write64(mbox_data, dev->bar2 + RVU_PF_PFAF_MBOX0);
+			got_down = true;
+			break;
+		}
+	} while (!got_down);
 
 	/* Enable interrupts */
 	plt_write64(~0ull, dev->bar2 + RVU_PF_INT_ENA_W1S);
+
+	if (!got_down)
+		return 0;
 
 	req_hdr = (struct mbox_hdr *)((uintptr_t)mdev->mbase + mbox->rx_start);
 	if (req_hdr->num_msgs != num_msg)
@@ -182,7 +202,7 @@ af_pf_wait_msg(struct dev *dev, uint16_t vf, int num_msg)
 		 * Using MBOX_MSG_NIX_LF_START_RX response from AF for the
 		 * purpose and send the link status of PF to VF.
 		 */
-		if (msg->id == MBOX_MSG_NIX_LF_START_RX) {
+		if (msg->id == MBOX_MSG_NIX_LF_START_RX && dev->ops) {
 			/* Send link status to VF */
 			struct cgx_link_user_info linfo;
 			struct mbox_msghdr *vf_msg;
@@ -190,8 +210,13 @@ af_pf_wait_msg(struct dev *dev, uint16_t vf, int num_msg)
 
 			/* Get the link status */
 			memset(&linfo, 0, sizeof(struct cgx_link_user_info));
-			if (dev->ops && dev->ops->link_status_get)
+			pthread_mutex_lock(&dev->ops->vf_link_lock);
+			if (dev->ops->link_status_get)
 				dev->ops->link_status_get(dev->roc_nix, &linfo);
+			else if (dev->ops->vf_link_valid)
+				linfo = dev->ops->vf_link;
+			else if (dev->ops->vf_link_polling)
+				goto unlock_link;
 
 			sz = PLT_ALIGN(mbox_id2size(MBOX_MSG_CGX_LINK_EVENT),
 				       MBOX_MSG_ALIGN);
@@ -208,6 +233,8 @@ af_pf_wait_msg(struct dev *dev, uint16_t vf, int num_msg)
 				mbox_msg_send_up(&dev->mbox_vfpf_up, vf);
 				mbox_wait_for_zero(&dev->mbox_vfpf_up, vf);
 			}
+		unlock_link:
+			pthread_mutex_unlock(&dev->ops->vf_link_lock);
 		}
 
 		offset = mbox->rx_start + msg->next_msgoff;
@@ -292,7 +319,7 @@ vf_pf_process_msgs(struct dev *dev, uint16_t vf)
 	mbox_put(dev->mbox);
 
 	/* Send mbox responses to VF */
-	if (mdev->num_msgs) {
+	if (mdev->num_msgs && mdev->msg_size) {
 		plt_base_dbg("pf:%d reply %d messages to vf:%d", dev->pf,
 			     mdev->num_msgs, vf);
 		mbox_msg_send(mbox, vf);
@@ -503,6 +530,23 @@ pf_vf_mbox_send_up_msg(struct dev *dev, void *rec_msg)
 	uint16_t vf;
 	size_t size;
 
+	pthread_mutex_lock(&dev->ops->vf_link_lock);
+	if (msg->hdr.id == MBOX_MSG_CGX_LINK_EVENT) {
+		struct cgx_link_info_msg *event = rec_msg;
+
+		const struct cgx_link_user_info *old = &dev->ops->vf_link;
+		const struct cgx_link_user_info *new = &event->link_info;
+
+		if (dev->ops->vf_link_valid && old->link_up == new->link_up &&
+		    old->speed == new->speed && old->full_duplex == new->full_duplex &&
+		    old->an == new->an && old->fec == new->fec &&
+		    old->lmac_type_id == new->lmac_type_id && old->port == new->port) {
+			pthread_mutex_unlock(&dev->ops->vf_link_lock);
+			return;
+		}
+		dev->ops->vf_link = event->link_info;
+		dev->ops->vf_link_valid = true;
+	}
 	size = PLT_ALIGN(mbox_id2size(msg->hdr.id), MBOX_MSG_ALIGN);
 	/* Send UP message to all VF's */
 	for (vf = 0; vf < vf_mbox->ndevs; vf++) {
@@ -533,10 +577,18 @@ pf_vf_mbox_send_up_msg(struct dev *dev, void *rec_msg)
 		/* Set PF to be a sender */
 		vf_msg->pcifunc = dev->pf_func;
 
-		/* Send to VF */
-		mbox_msg_send(vf_mbox, vf);
+		/* Send UP message to VF */
+		mbox_msg_send_up(vf_mbox, vf);
 		mbox_wait_for_zero(&dev->mbox_vfpf_up, vf);
 	}
+	pthread_mutex_unlock(&dev->ops->vf_link_lock);
+}
+
+void
+dev_update_polled_link(struct dev *dev, struct cgx_link_info_msg *event)
+{
+	mbox_req_init(MBOX_MSG_CGX_LINK_EVENT, &event->hdr);
+	pf_vf_mbox_send_up_msg(dev, event);
 }
 
 static int
@@ -1407,6 +1459,102 @@ dev_cache_line_size_valid(void)
 	return true;
 }
 
+#ifdef ONP_ROC_USE_MBOX_THREAD
+/*
+ * PF side interrupts for VF mbox and VF FLR, through VPP's MSI-X support.
+ * ONP_ROC_USE_MSIX_INTERRUPTS is not used: it switches every ROC irq to the
+ * generic path, which needs pci_dev->intr_handle that ONP does not set.
+ * The handlers run in the VPP main thread, only read and clear registers and
+ * wake the mbox thread; the AF round trip is done in that thread.
+ */
+#define ONP_VF_IRQ_MAX_DEVS 64
+#define ONP_VF_IRQ_NUM_VECS 6 /* vectors 0..5: FLR0/1, VFME0/1, VFPF_MBOX0/1 */
+
+static struct dev *onp_vf_irq_devs[ONP_VF_IRQ_MAX_DEVS];
+
+static const unsigned int onp_vf_irq_vecs[] = {
+	RVU_PF_INT_VEC_VFFLR0, RVU_PF_INT_VEC_VFFLR1,
+	RVU_PF_INT_VEC_VFPF_MBOX0, RVU_PF_INT_VEC_VFPF_MBOX1,
+};
+
+static void
+onp_vf_msix_handler(vlib_main_t *vm, vlib_pci_dev_handle_t h, u16 line)
+{
+	uword idx = vlib_pci_get_private_data(vm, h);
+	struct dev *dev;
+
+	if (idx >= ONP_VF_IRQ_MAX_DEVS || !(dev = onp_vf_irq_devs[idx]))
+		return;
+
+	if (line == RVU_PF_INT_VEC_VFPF_MBOX0 ||
+	    line == RVU_PF_INT_VEC_VFPF_MBOX1)
+		roc_vf_pf_mbox_irq(dev);
+	else if (line == RVU_PF_INT_VEC_VFFLR0 ||
+		 line == RVU_PF_INT_VEC_VFFLR1)
+		roc_pf_vf_flr_irq(dev);
+}
+
+static void
+onp_pf_vf_msix_unregister(struct plt_pci_device *pci_dev)
+{
+	vlib_main_t *vm = vlib_get_main();
+	unsigned int i;
+
+	if (pci_dev->index >= ONP_VF_IRQ_MAX_DEVS ||
+	    !onp_vf_irq_devs[pci_dev->index])
+		return;
+
+	for (i = 0; i < PLT_DIM(onp_vf_irq_vecs); i++) {
+		clib_error_t *err = vlib_pci_unregister_msix_handler(
+			vm, pci_dev->pci_handle, onp_vf_irq_vecs[i], 1);
+		if (err)
+			clib_error_free(err);
+	}
+	/* The unregistered vectors have no eventfd now; this detaches them
+	 * from vfio.
+	 */
+	vlib_pci_enable_msix_irq(vm, pci_dev->pci_handle, 0,
+				 ONP_VF_IRQ_NUM_VECS);
+	onp_vf_irq_devs[pci_dev->index] = NULL;
+}
+
+static int
+onp_pf_vf_msix_register(struct plt_pci_device *pci_dev, struct dev *dev)
+{
+	vlib_main_t *vm = vlib_get_main();
+	clib_error_t *err;
+	unsigned int i;
+
+	if (pci_dev->index >= ONP_VF_IRQ_MAX_DEVS)
+		return -EINVAL;
+	onp_vf_irq_devs[pci_dev->index] = dev;
+
+	for (i = 0; i < PLT_DIM(onp_vf_irq_vecs); i++) {
+		err = vlib_pci_register_msix_handler(vm, pci_dev->pci_handle,
+						     onp_vf_irq_vecs[i], 1,
+						     onp_vf_msix_handler);
+		if (err)
+			goto fail;
+	}
+
+	/* One call for vectors 0..5: vfio allocates vectors on the first
+	 * enable, a later call for a higher vector would be rejected.
+	 */
+	err = vlib_pci_enable_msix_irq(vm, pci_dev->pci_handle, 0,
+				       ONP_VF_IRQ_NUM_VECS);
+	if (err)
+		goto fail;
+
+	return 0;
+fail:
+	plt_err("Failed to set up VF mbox/FLR MSI-X: %U", format_clib_error,
+		err);
+	clib_error_free(err);
+	onp_pf_vf_msix_unregister(pci_dev);
+	return -EIO;
+}
+#endif
+
 int
 dev_init(struct dev *dev, struct plt_pci_device *pci_dev)
 {
@@ -1505,6 +1653,14 @@ dev_init(struct dev *dev, struct plt_pci_device *pci_dev)
       goto mbox_unregister;
     }
 
+    rc = pthread_mutex_init(&dev->ops->vf_link_lock, NULL);
+    if (rc) {
+	    plt_free(dev->ops);
+	    dev->ops = NULL;
+	    rc = -rc;
+	    goto mbox_unregister;
+    }
+
   /* Found VF devices in a PF device */
   if (pci_dev->max_vfs > 0)
     {
@@ -1550,6 +1706,14 @@ dev_init(struct dev *dev, struct plt_pci_device *pci_dev)
       rc = dev_vf_flr_register_irqs (pci_dev, dev);
       if (rc)
 	goto stop_msg_thrd;
+#ifdef ONP_ROC_USE_MBOX_THREAD
+      if (pci_dev->max_vfs > 0)
+	{
+	  rc = onp_pf_vf_msix_register (pci_dev, dev);
+	  if (rc)
+	    goto stop_msg_thrd;
+	}
+#endif
     }
   dev->mbox_active = 1;
 
@@ -1565,6 +1729,7 @@ dev_init(struct dev *dev, struct plt_pci_device *pci_dev)
   return rc;
 stop_msg_thrd:
 #ifdef ONP_ROC_USE_MBOX_THREAD
+  onp_pf_vf_msix_unregister (pci_dev);
   /* Exiting the mbox sync thread */
   if (dev->sync.start_thread)
     {
@@ -1580,8 +1745,10 @@ iounmap:
 	dev_vf_mbase_put(pci_dev, vf_mbase);
 mbox_unregister:
 	mbox_unregister_irq(pci_dev, dev);
-	if (dev->ops)
+	if (dev->ops) {
+		pthread_mutex_destroy(&dev->ops->vf_link_lock);
 		plt_free(dev->ops);
+	}
 mbox_fini:
 	mbox_fini(dev->mbox);
 	mbox_fini(&dev->mbox_up);
@@ -1598,6 +1765,11 @@ dev_fini(struct dev *dev, struct plt_pci_device *pci_dev)
 	/* Check if this dev hosts npalf and has 1+ refs */
 	if (idev_npa_lf_active(dev) > 1)
 		return -EAGAIN;
+
+#ifdef ONP_ROC_USE_MBOX_THREAD
+	/* No more interrupts before the thread and its mutex go away */
+	onp_pf_vf_msix_unregister(pci_dev);
+#endif
 
 	/* Exiting the mbox sync thread */
 	if (dev->sync.start_thread) {
@@ -1626,8 +1798,10 @@ dev_fini(struct dev *dev, struct plt_pci_device *pci_dev)
 	if (mbox->hwbase && mbox->dev)
 		dev_vf_mbase_put(pci_dev, mbox->hwbase);
 
-	if (dev->ops)
+	if (dev->ops) {
+		pthread_mutex_destroy(&dev->ops->vf_link_lock);
 		plt_free(dev->ops);
+	}
 
 	mbox_fini(mbox);
 	mbox = &dev->mbox_vfpf_up;

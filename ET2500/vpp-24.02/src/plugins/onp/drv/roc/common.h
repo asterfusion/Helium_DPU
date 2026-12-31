@@ -169,6 +169,9 @@ typedef uint16_t unaligned_uint16_t __attribute__ ((aligned (1)));
 #define plt_intr_vec_list_free	     cnxk_plt_intr_vec_list_free
 
 #define plt_thread_t		     pthread_t
+#define plt_thread_create_control    cnxk_plt_thread_create_control
+#define plt_thread_join		     cnxk_plt_thread_join
+#define RTE_THREAD_INTERNAL_NAME_SIZE 16
 #define plt_thread_is_intr	     cnxk_plt_thread_is_intr
 #define plt_intr_callback_fn	     cnxk_plt_pci_intr_callback_fn
 #define plt_intr_handle		     cnxk_plt_pci_intr_handle
@@ -381,6 +384,50 @@ cnxk_plt_intr_callback_unregister (
 {
   CNXK_UNIMPLEMENTED ();
   return 0;
+}
+
+/* Declared here: <pthread.h> only exposes it with _GNU_SOURCE */
+extern int pthread_setname_np (pthread_t, const char *);
+
+typedef struct
+{
+  u32 (*fn) (void *);
+  void *arg;
+  char name[RTE_THREAD_INTERNAL_NAME_SIZE];
+} cnxk_plt_thread_args_t;
+
+static __attribute__ ((unused)) void *
+cnxk_plt_thread_main (void *p)
+{
+  cnxk_plt_thread_args_t a = *(cnxk_plt_thread_args_t *) p;
+
+  free (p);
+  pthread_setname_np (pthread_self (), a.name);
+  return (void *) (uintptr_t) a.fn (a.arg);
+}
+
+static_always_inline int
+cnxk_plt_thread_create_control (pthread_t *t, const char *name,
+				u32 (*fn) (void *), void *arg)
+{
+  cnxk_plt_thread_args_t *a = malloc (sizeof (*a));
+  int rc;
+
+  if (a == NULL)
+    return -ENOMEM;
+  a->fn = fn;
+  a->arg = arg;
+  snprintf (a->name, sizeof (a->name), "%s", name);
+  rc = pthread_create (t, NULL, cnxk_plt_thread_main, a);
+  if (rc)
+    free (a);
+  return rc;
+}
+
+static_always_inline int
+cnxk_plt_thread_join (pthread_t t, void **ret)
+{
+  return pthread_join (t, ret);
 }
 
 static_always_inline int

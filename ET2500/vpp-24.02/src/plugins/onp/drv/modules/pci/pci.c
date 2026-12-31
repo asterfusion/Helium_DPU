@@ -44,6 +44,35 @@ cnxk_plt_model_init (void)
   return error;
 }
 
+/*
+ * Number of VFs the PF can have. The PF side forwards VF mbox messages to the
+ * AF, which needs the VF mbox area to be set up before VPP creates any VF.
+ * Off by default: a non-zero value also makes the traffic manager disable TL1
+ * static priority. Enable with environment variable ONP_VF_MBOX=1.
+ */
+static u16
+cnxk_pci_dev_max_vfs (vlib_pci_addr_t *addr)
+{
+  char path[128], buf[16] = { 0 };
+  const char *en = getenv ("ONP_VF_MBOX");
+  FILE *fp;
+
+  if (en == NULL || en[0] != '1')
+    return 0;
+
+  snprintf (path, sizeof (path),
+	    "/sys/bus/pci/devices/%04x:%02x:%02x.%x/sriov_totalvfs",
+	    addr->domain, addr->bus, addr->slot, addr->function);
+  fp = fopen (path, "r");
+  if (fp == NULL)
+    return 0;
+  if (fgets (buf, sizeof (buf), fp) == NULL)
+    buf[0] = 0;
+  fclose (fp);
+
+  return (u16) atoi (buf);
+}
+
 void *
 cnxk_pci_dev_probe (vlib_main_t *vm, vlib_pci_addr_t *addr, uuid_t uuid_token,
 		    vlib_pci_dev_handle_t *pci_handle)
@@ -103,6 +132,7 @@ cnxk_pci_dev_probe (vlib_main_t *vm, vlib_pci_addr_t *addr, uuid_t uuid_token,
   dev->id.vendor_id = info->vendor_id;
   dev->id.device_id = info->device_id;
   dev->id.class_id = info->device_class;
+  dev->max_vfs = cnxk_pci_dev_max_vfs (addr);
 
   for (; iter < MAX_VFIO_PCI_BAR_REGIONS; iter++)
     {
