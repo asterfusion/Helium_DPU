@@ -865,8 +865,19 @@ lcp_itf_interface_add_del (vnet_main_t *vnm, u32 sw_if_index, u32 is_add)
     lcp_l2_vrrp_feature_set (sw, is_add);
 
   if (!is_add)
-    /* remove any interface pair we have for this interface */
-    lcp_itf_pair_delete (sw_if_index);
+    {
+      /* remove any interface pair we have for this interface */
+      lcp_itf_pair_delete (sw_if_index);
+
+      /*
+       * Clean up Copp features enabled directly on interfaces without an
+       * LCP pair, such as LAGs, BVIs and regular sub-interfaces.
+       * QinQ carriers and LCP pairs clear this bitmap in their own delete
+       * paths, so this check also prevents a duplicate disable.
+       */
+      if (clib_bitmap_get (lcp_copp_input_interfaces, sw_if_index))
+	lcp_copp_features_set (sw_if_index, 0);
+    }
 
   return (NULL);
 }
@@ -1631,3 +1642,4 @@ VLIB_INIT_FUNCTION (lcp_interface_init) = {
  * eval: (c-set-style "gnu")
  * End:
  */
+
