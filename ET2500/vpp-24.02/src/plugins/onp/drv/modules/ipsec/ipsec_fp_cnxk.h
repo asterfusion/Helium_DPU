@@ -82,6 +82,31 @@ cnxk_ipsec_sched_frame_free (cnxk_crypto_dev_t *crypto_dev,
 				    (void **) &vec, 1);
 }
 
+/*
+ * CPT LF flow-control admission, mirroring DPDK cnxk_cryptodev_ops.
+ *
+ * qsize in the LF's FC shadow register is the number of instructions
+ * currently sitting in the engine queue; fc_thresh (nb_desc - 32) is
+ * the highest occupancy at which a submission is still safe.  Unlike
+ * DPDK, a lookaside batch here completes as one qord group whose tail
+ * instruction delivers the sched vector header to SSO, so a single
+ * dropped instruction (queue overflow) leaves the group open forever
+ * and leaks every buffer in the batch.  A batch must therefore be
+ * admitted whole or dropped whole.
+ */
+static_always_inline bool
+cnxk_cpt_lf_queue_busy (struct roc_cpt_lmtline *lmtline, u32 n_inst)
+{
+  u32 qsize;
+
+  if (PREDICT_TRUE (lmtline->fc_addr == NULL))
+    return false;
+
+  qsize = clib_atomic_load_relax_n ((u32 *) lmtline->fc_addr);
+
+  return qsize + n_inst > lmtline->fc_thresh;
+}
+
 static_always_inline u32
 cnxk_ipsec_sa_index_get (vlib_buffer_t *b, const int is_tun)
 {
